@@ -144,18 +144,18 @@ namespace wo
 
     bool LangContext::update_instance_storage_and_code_gen_passir(
         lang_ValueInstance* instance,
-        const woort_IRv2Value* opnumval,
+        const woort_IRv2Value* to_store,
         const std::optional<uint16_t>& tuple_member_offset)
     {
         IRCompiler& c = m_ircontext.c();
         lang_TypeInstance* const type = instance->m_determined_type.value();
         const woort_IRv2Type ir_type = convert_lang_type_to_irv2_slot(type);
 
-        const woort_IRv2Value* value = opnumval;
+        const woort_IRv2Value* value = to_store;
         if (tuple_member_offset.has_value())
         {
             // The variable is one field of the tuple.
-            value = c.get(ir_type, opnumval, c.const_int(tuple_member_offset.value()));
+            value = c.get(ir_type, to_store, c.const_int(tuple_member_offset.value()));
         }
 
         if (instance->m_symbol->m_is_global
@@ -195,7 +195,7 @@ namespace wo
     bool LangContext::update_pattern_storage_and_code_gen_passir(
         lexer& lex,
         ast::AstPatternBase* pattern,
-        const woort_IRv2Value* opnumval,
+        const woort_IRv2Value* to_store,
         const std::optional<uint16_t>& tuple_member_offset)
     {
         switch (pattern->node_type)
@@ -214,7 +214,7 @@ namespace wo
                 return true;
 
             return update_instance_storage_and_code_gen_passir(
-                pattern_value_instance, opnumval, tuple_member_offset);
+                pattern_value_instance, to_store, tuple_member_offset);
         }
         case AstBase::AST_PATTERN_TUPLE:
         {
@@ -226,11 +226,11 @@ namespace wo
                 // The nested tuple is one field of the outer one.
                 tuple_source = m_ircontext.c().get(
                     WOORT_IRv2_TYPE_STRUCT,
-                    opnumval,
+                    to_store,
                     m_ircontext.c().const_int(tuple_member_offset.value()));
             }
             else
-                tuple_source = opnumval;
+                tuple_source = to_store;
 
             bool match_pattern_result = true;
             uint16_t struct_offset = 0;
@@ -2018,20 +2018,20 @@ namespace wo
                 m_ircontext.apply_eval_result(
                     [&](BytecodeGenerateContext::EvalResult& result)
                     {
-                        const woort_IRv2Value* const opnum_to_check = m_ircontext.take_eval_result();
+                        const woort_IRv2Value* const value_to_check = m_ircontext.take_eval_result();
                         const woort_IRv2Type target_type = convert_lang_type_to_irv2(
                             node->m_check_type->m_LANG_determined_type.value());
 
                         if (result.m_boxed)
                         {
                             // The dynamic value is what is wanted: only its type has to be made sure of.
-                            m_ircontext.c().assert_type(opnum_to_check, target_type);
-                            result.deliver(m_ircontext, opnum_to_check, node->m_LANG_determined_type.value());
+                            m_ircontext.c().assert_type(value_to_check, target_type);
+                            result.deliver(m_ircontext, value_to_check, node->m_LANG_determined_type.value());
                         }
                         else
                         {
                             result.deliver(m_ircontext,
-                                m_ircontext.c().unbox(opnum_to_check, target_type),
+                                m_ircontext.c().unbox(value_to_check, target_type),
                                 node->m_LANG_determined_type.value());
                         }
                     });
@@ -2061,11 +2061,11 @@ namespace wo
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    const woort_IRv2Value* const opnum_to_check = m_ircontext.take_eval_result();
+                    const woort_IRv2Value* const value_to_check = m_ircontext.take_eval_result();
 
                     result.deliver(m_ircontext,
                         m_ircontext.c().check(
-                            opnum_to_check,
+                            value_to_check,
                             convert_lang_type_to_irv2(node->m_check_type->m_LANG_determined_type.value())),
                         node->m_LANG_determined_type.value());
                 });
@@ -2199,10 +2199,10 @@ namespace wo
                             }
 
                             // Need runtime cast.
-                            const woort_IRv2Value* const opnum_to_cast = m_ircontext.take_eval_result();
+                            const woort_IRv2Value* const value_to_cast = m_ircontext.take_eval_result();
 
                             result.deliver(m_ircontext,
-                                m_ircontext.c().cast(opnum_to_cast, convert_lang_type_to_irv2(target_type_instance)),
+                                m_ircontext.c().cast(value_to_cast, convert_lang_type_to_irv2(target_type_instance)),
                                 target_type_instance);
                         });
                 }
@@ -2259,7 +2259,7 @@ namespace wo
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
                     IRCompiler& c = m_ircontext.c();
-                    const woort_IRv2Value* const unpacking_opnum = m_ircontext.take_eval_result();
+                    const woort_IRv2Value* const unpacked = m_ircontext.take_eval_result();
 
                     auto* const unpacking_type =
                         node->m_LANG_determined_type.value()->get_determined_type().value();
@@ -2275,7 +2275,7 @@ namespace wo
                         for (auto* elem_type : unpacking_type->m_external_type_description.m_tuple->m_element_types)
                             field_types.push_back(convert_lang_type_to_irv2_slot(elem_type));
 
-                        values.push_back(c.spread_struct(unpacking_opnum, field_types));
+                        values.push_back(c.spread_struct(unpacked, field_types));
                     }
                     else
                     {
@@ -2298,7 +2298,7 @@ namespace wo
 
                                     const woort_IRv2Value* field = c.get(
                                         convert_lang_type_to_irv2_slot(field_type),
-                                        unpacking_opnum,
+                                        unpacked,
                                         c.const_int(i));
 
                                     if (i >= required_count)
@@ -2316,7 +2316,7 @@ namespace wo
                                     field_types.push_back(convert_lang_type_to_irv2_slot(field_type));
                                 }
 
-                                values.push_back(c.spread_struct(unpacking_opnum, field_types));
+                                values.push_back(c.spread_struct(unpacked, field_types));
                             }
                         }
                         else
@@ -2337,12 +2337,12 @@ namespace wo
                             if (unpack_requirement.m_unpack_all)
                             {
                                 // All the elements: the rest is only known at run time.
-                                values.push_back(c.spread_rest(unpacking_opnum, required_count));
+                                values.push_back(c.spread_rest(unpacked, required_count));
                             }
                             else if (required_count != 0)
                             {
                                 values.push_back(c.spread(
-                                    unpacking_opnum, required_count, !element_needs_unboxing));
+                                    unpacked, required_count, !element_needs_unboxing));
                             }
                         }
                     }
@@ -2478,8 +2478,8 @@ namespace wo
                     [&](BytecodeGenerateContext::EvalResult& result)
                     {
                         // The left operand was evaluated first: it is the further one down.
-                        const woort_IRv2Value* const right_opnum = m_ircontext.take_eval_result();
-                        const woort_IRv2Value* const left_opnum = m_ircontext.take_eval_result();
+                        const woort_IRv2Value* const right_value = m_ircontext.take_eval_result();
+                        const woort_IRv2Value* const left_value = m_ircontext.take_eval_result();
 
                         IRCompiler& c = m_ircontext.c();
 
@@ -2487,19 +2487,19 @@ namespace wo
                         switch (node->m_operator)
                         {
                         case AstValueBinaryOperator::ADD:
-                            value = c.add(left_opnum, right_opnum);
+                            value = c.add(left_value, right_value);
                             break;
                         case AstValueBinaryOperator::SUBSTRACT:
-                            value = c.sub(left_opnum, right_opnum);
+                            value = c.sub(left_value, right_value);
                             break;
                         case AstValueBinaryOperator::MULTIPLY:
-                            value = c.mul(left_opnum, right_opnum);
+                            value = c.mul(left_value, right_value);
                             break;
                         case AstValueBinaryOperator::DIVIDE:
-                            value = c.div(left_opnum, right_opnum);
+                            value = c.div(left_value, right_value);
                             break;
                         case AstValueBinaryOperator::MODULO:
-                            value = c.mod(left_opnum, right_opnum);
+                            value = c.mod(left_value, right_value);
                             break;
                         case AstValueBinaryOperator::GREATER:
                         case AstValueBinaryOperator::GREATER_EQUAL:
@@ -2507,7 +2507,7 @@ namespace wo
                         case AstValueBinaryOperator::LESS_EQUAL:
                         case AstValueBinaryOperator::EQUAL:
                         case AstValueBinaryOperator::NOT_EQUAL:
-                            value = c.cmp(comparison_predicate(node->m_operator), left_opnum, right_opnum);
+                            value = c.cmp(comparison_predicate(node->m_operator), left_value, right_value);
                             break;
                         default:
                             wo_error("Unknown operator.");
@@ -2544,16 +2544,16 @@ namespace wo
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    const woort_IRv2Value* const opnum_to_unary = m_ircontext.take_eval_result();
+                    const woort_IRv2Value* const operand = m_ircontext.take_eval_result();
 
                     const woort_IRv2Value* value = nullptr;
                     switch (node->m_operator)
                     {
                     case AstValueUnaryOperator::NEGATIVE:
-                        value = m_ircontext.c().neg(opnum_to_unary);
+                        value = m_ircontext.c().neg(operand);
                         break;
                     case AstValueUnaryOperator::LOGICAL_NOT:
-                        value = m_ircontext.c().not_(opnum_to_unary);
+                        value = m_ircontext.c().not_(operand);
                         break;
                     default:
                         wo_error("Unknown operator.");
@@ -2781,22 +2781,22 @@ namespace wo
                         IRCompiler& c = m_ircontext.c();
 
                         // The container was evaluated first, so the index is on top.
-                        const woort_IRv2Value* index_opnum;
+                        const woort_IRv2Value* index_value;
                         if (node->m_LANG_fast_index_for_struct.has_value())
                         {
                             // A member: the field offset is known.
-                            index_opnum = c.const_int((woort_Int)node->m_LANG_fast_index_for_struct.value());
+                            index_value = c.const_int((woort_Int)node->m_LANG_fast_index_for_struct.value());
                         }
                         else
-                            index_opnum = m_ircontext.take_eval_result();
+                            index_value = m_ircontext.take_eval_result();
 
-                        const woort_IRv2Value* const container_opnum = m_ircontext.take_eval_result();
+                        const woort_IRv2Value* const container_value = m_ircontext.take_eval_result();
 
                         result.deliver(m_ircontext,
                             c.get(
                                 convert_lang_type_to_irv2_slot(node->m_LANG_determined_type.value()),
-                                container_opnum,
-                                index_opnum),
+                                container_value,
+                                index_value),
                             node->m_LANG_determined_type.value());
                     }
                 );
@@ -3056,16 +3056,16 @@ namespace wo
                 // The index was evaluated last: it is on top.
                 if (!pattern_index->m_index->m_LANG_fast_index_for_struct.has_value())
                 {
-                    AstValueIROpnum* const index_opnum = new AstValueIROpnum(m_ircontext.take_eval_result());
-                    index_opnum->m_LANG_determined_type = pattern_index->m_index->m_index->m_LANG_determined_type;
-                    index_opnum->source_location = pattern_index->m_index->m_index->source_location;
-                    pattern_index->m_index->m_index = index_opnum;
+                    AstValueIROpnum* const index_holder = new AstValueIROpnum(m_ircontext.take_eval_result());
+                    index_holder->m_LANG_determined_type = pattern_index->m_index->m_index->m_LANG_determined_type;
+                    index_holder->source_location = pattern_index->m_index->m_index->source_location;
+                    pattern_index->m_index->m_index = index_holder;
                 }
 
-                AstValueIROpnum* const container_opnum = new AstValueIROpnum(m_ircontext.take_eval_result());
-                container_opnum->m_LANG_determined_type = pattern_index->m_index->m_container->m_LANG_determined_type;
-                container_opnum->source_location = pattern_index->m_index->m_container->source_location;
-                pattern_index->m_index->m_container = container_opnum;
+                AstValueIROpnum* const container_holder = new AstValueIROpnum(m_ircontext.take_eval_result());
+                container_holder->m_LANG_determined_type = pattern_index->m_index->m_container->m_LANG_determined_type;
+                container_holder->source_location = pattern_index->m_index->m_container->source_location;
+                pattern_index->m_index->m_container = container_holder;
 
                 if (node->m_LANG_overload_call.has_value())
                 {
@@ -3133,8 +3133,8 @@ namespace wo
                         pattern_index->m_index->m_container->m_LANG_determined_type.value()
                             ->get_determined_type().value();
 
-                    const woort_IRv2Value* container_opnum;
-                    const woort_IRv2Value* index_opnum = nullptr;
+                    const woort_IRv2Value* container_value;
+                    const woort_IRv2Value* index_value = nullptr;
 
                     if (node->m_assign_type == AstValueAssign::ASSIGN)
                     {
@@ -3142,26 +3142,26 @@ namespace wo
                         eval_result_for_upper = m_ircontext.take_eval_result();
 
                         if (!pattern_index->m_index->m_LANG_fast_index_for_struct.has_value())
-                            index_opnum = m_ircontext.take_eval_result();
+                            index_value = m_ircontext.take_eval_result();
 
-                        container_opnum = m_ircontext.take_eval_result();
+                        container_value = m_ircontext.take_eval_result();
                     }
                     else
                     {
                         // The container and the index were evaluated before the
                         // rest, as nodes holding the values in place of the expressions.
-                        container_opnum = static_cast<AstValueIROpnum*>(
+                        container_value = static_cast<AstValueIROpnum*>(
                             pattern_index->m_index->m_container)->m_opnum;
 
                         if (!pattern_index->m_index->m_LANG_fast_index_for_struct.has_value())
-                            index_opnum = static_cast<AstValueIROpnum*>(
+                            index_value = static_cast<AstValueIROpnum*>(
                                 pattern_index->m_index->m_index)->m_opnum;
                     }
 
                     // A member is addressed by its field offset, which needs no expression.
                     if (pattern_index->m_index->m_LANG_fast_index_for_struct.has_value())
                     {
-                        index_opnum = c.const_int(
+                        index_value = c.const_int(
                             (woort_Int)pattern_index->m_index->m_LANG_fast_index_for_struct.value());
                     }
 
@@ -3186,24 +3186,24 @@ namespace wo
                     {
                     case lang_TypeInstance::DeterminedType::ARRAY:
                     case lang_TypeInstance::DeterminedType::VECTOR:
-                        // NOTE: index_opnum must be valid, check m_LANG_fast_index_for_struct to make sure it.
+                        // NOTE: index_value must be valid, check m_LANG_fast_index_for_struct to make sure it.
                         //  if m_LANG_fast_index_for_struct should be nullopt here.
-                        c.set(container_opnum, index_opnum, eval_result_for_upper);
+                        c.set(container_value, index_value, eval_result_for_upper);
                         break;
 
                     case lang_TypeInstance::DeterminedType::DICTIONARY:
                         // The key has to exist.
-                        c.set(container_opnum, index_opnum, eval_result_for_upper);
+                        c.set(container_value, index_value, eval_result_for_upper);
                         break;
 
                     case lang_TypeInstance::DeterminedType::MAPPING:
                         // A missing key is inserted.
-                        c.set_or_insert(container_opnum, index_opnum, eval_result_for_upper);
+                        c.set_or_insert(container_value, index_value, eval_result_for_upper);
                         break;
 
                     case lang_TypeInstance::DeterminedType::STRUCT:
                     case lang_TypeInstance::DeterminedType::TUPLE:
-                        c.set(container_opnum, index_opnum, eval_result_for_upper);
+                        c.set(container_value, index_value, eval_result_for_upper);
                         break;
 
                     default:

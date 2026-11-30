@@ -3062,16 +3062,6 @@ namespace wo
     {
         return m_eval_result_storage_target.top().is_ignored();
     }
-    bool BytecodeGenerateContext::upper_need_box() const noexcept
-    {
-        return m_eval_result_storage_target.top().m_boxed;
-    }
-    bool BytecodeGenerateContext::upper_need_get_result() const noexcept
-    {
-        const auto request = m_eval_result_storage_target.top().m_request;
-        return request == EvalResult::Request::ASSIGN_TO_TARGET
-            || request == EvalResult::Request::GET_RESULT;
-    }
     bool BytecodeGenerateContext::upper_need_assign() const noexcept
     {
         return m_eval_result_storage_target.top().m_request == EvalResult::Request::ASSIGN_TO_TARGET;
@@ -3144,28 +3134,12 @@ namespace wo
             _make_eval_request(EvalResult::Request::IGNORE_RESULT));
     }
 
-    void BytecodeGenerateContext::eval_action_and_ignore()
-    {
-        m_eval_result_storage_target.push(
-            _make_eval_request(EvalResult::Request::EXECUTE_ACTION_BUT_IGNORE_RESULT));
-    }
-
     void BytecodeGenerateContext::eval_for_upper()
     {
         wo_assert(!m_eval_result_storage_target.empty());
 
         // Make a duplicated eval request (For FAILED recover).
         m_eval_result_storage_target.push(m_eval_result_storage_target.top());
-    }
-    void BytecodeGenerateContext::eval_for_upper_as_type(lang_TypeInstance* specify_type)
-    {
-        wo_assert(!m_eval_result_storage_target.empty());
-
-        // Make a duplicated eval request (For FAILED recover).
-        EvalResult /* dup */ e = m_eval_result_storage_target.top();
-
-        e.m_treat_as_type.emplace(specify_type);
-        m_eval_result_storage_target.emplace(std::move(e));
     }
     void BytecodeGenerateContext::eval_for_upper_box()
     {
@@ -3181,16 +3155,6 @@ namespace wo
         m_eval_result_storage_target.pop();
     }
 
-    void BytecodeGenerateContext::eval_to_assign_if_not_ignore(
-        const lang_ValueInstance::Storage& target,
-        lang_TypeInstance* type,
-        const std::optional<ast::AstBase*>& pdinode)
-    {
-        if (is_eval_result_just_ignored())
-            eval_and_ignore();
-        else
-            eval_to_assign(target, type, pdinode);
-    }
     void BytecodeGenerateContext::do_eval_if_not_ignore(void(BytecodeGenerateContext::* method)())
     {
         if (is_eval_result_just_ignored())

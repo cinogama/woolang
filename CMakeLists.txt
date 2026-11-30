@@ -16,6 +16,13 @@ option(WO_MAKE_OUTPUT_IN_SAME_PATH      "Build woo lib and driver and output in 
 option(WO_USE_WOORT_DIRECTLY            "Use the woort library directly, without going through woodyn." ON)
 if (NOT WO_USE_WOORT_DIRECTLY)
     option(WO_USE_OS_DYLIB_LOADER       "Allow to use the system's dynamic library loading interfaces." ON)
+
+    if (NOT WO_DISABLE_COMPILER)
+        # The compiler generates code through IRv2, which woodyn does not export.
+        message(FATAL_ERROR
+            "The compiler needs WO_USE_WOORT_DIRECTLY=ON: woodyn does not export the IRv2 interface. "
+            "Build the runtime alone with WO_DISABLE_COMPILER=ON.")
+    endif()
 endif()
 
 ####################################################################################################
@@ -40,6 +47,10 @@ target_include_directories(woolang_options INTERFACE "include")
 
 if (WO_USE_WOORT_DIRECTLY)
     if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/woort/.git")
+        # IRv2 is not in a WooRT release yet: the compiler is built against the
+        # 3rd/woort checkout as it is. Sync it to the release branch again once
+        # a release with woort_irv2.h is out.
+
         # message(STATUS "WooRT already exists, syncing to the latest release branch.")
 
         # execute_process(

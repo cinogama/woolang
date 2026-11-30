@@ -512,8 +512,7 @@ namespace wo
         lang_Macro(const wo::macro& macro_instance);
     };
 
-    // How the value of a woolang type is stored in a stack slot, which is what
-    // selects the instructions: an IRv2 type. void and nothing are VOID, there is
+    // The IRv2 type of the value of a woolang type. void and nothing are VOID: there is
     // no value.
     woort_IRv2Type convert_lang_type_to_irv2(const lang_TypeInstance* type);
 
@@ -636,17 +635,10 @@ namespace wo
         void begin_eval_readonly_box();
 
         void eval_and_ignore();
-        void eval_action_and_ignore();
-
         void eval_for_upper();
-        void eval_for_upper_as_type(lang_TypeInstance* specify_type);
         void eval_for_upper_box();
         void cleanup_for_eval_upper();
 
-        void eval_to_assign_if_not_ignore(
-            const lang_ValueInstance::Storage& target,
-            lang_TypeInstance* type,
-            const std::optional<ast::AstBase*>& pdinode);
         void do_eval_if_not_ignore(void(BytecodeGenerateContext::* method)());
 
         void begin_loop_while(ast::AstWhile* ast);
@@ -666,8 +658,6 @@ namespace wo
         void pop_eval_result();
 
         bool is_eval_result_just_ignored() const noexcept;
-        bool upper_need_box() const noexcept;
-        bool upper_need_get_result() const noexcept;
         bool upper_need_assign() const noexcept;
 
         // Apply and assign the value into specify
@@ -1174,12 +1164,12 @@ namespace wo
             const std::optional<lang_TypeInstance*>& init_value_type);
         bool update_instance_storage_and_code_gen_passir(
             lang_ValueInstance* instance,
-            const woort_IRv2Value* opnumval,
+            const woort_IRv2Value* to_store,
             const std::optional<uint16_t>& tuple_member_offset);
         bool update_pattern_storage_and_code_gen_passir(
             lexer& lex,
             ast::AstPatternBase* pattern,
-            const woort_IRv2Value* opnumval,
+            const woort_IRv2Value* to_store,
             const std::optional<uint16_t>& tuple_member_offset);
 
         // The IRv2 function of a script function, created with its signature on
@@ -1280,8 +1270,6 @@ namespace wo
             lang_TypeInstance* atype,
             lang_TypeInstance* btype,
             PassProcessStackT& out_stack);
-        woort_BoxValueType convert_lang_base_type_to_woort_type_exclude_compile_type(
-            lang_TypeInstance::DeterminedType::base_type lang_type);
 
         std::string _get_scope_name(lang_Scope* scope);
         std::string _get_symbol_name(lang_Symbol* scope);

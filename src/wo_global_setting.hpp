@@ -25,20 +25,6 @@ namespace wo
         inline bool ENABLE_IGNORE_NOT_FOUND_EXTERN_SYMBOL = false;
 
         /*
-        * ENABLE_RUNTIME_CHECKING_INTEGER_DIVISION = true
-        * --------------------------------------------------------------------
-        *   Whether to check both the divisor is zero and the overflow when the
-        * division operation is performed in runtime.
-        *   If enabled, compiler will generate some extra code for checking.
-        * --------------------------------------------------------------------
-        * ATTENTION:
-        *   Enabled by default for safety, disable it for better performance.
-        *
-        *   Check for integer division only.
-        */
-        inline bool ENABLE_RUNTIME_CHECKING_INTEGER_DIVISION = true;
-
-        /*
         * ENABLE_SKIP_UNSAFE_CAST_INVOKE = true
         * --------------------------------------------------------------------
         *   When checking that `unsafe::cast` is ready to be called, simply
