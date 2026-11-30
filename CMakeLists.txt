@@ -40,19 +40,19 @@ target_include_directories(woolang_options INTERFACE "include")
 
 if (WO_USE_WOORT_DIRECTLY)
     if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/woort/.git")
-        message(STATUS "WooRT already exists, syncing to the latest release branch.")
+        # message(STATUS "WooRT already exists, syncing to the latest release branch.")
 
-        execute_process(
-            COMMAND git fetch origin +refs/heads/release:refs/remotes/origin/release
-            COMMAND git checkout -f -B release origin/release
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/3rd/woort
-            RESULTS_VARIABLE WO_WOORT_SYNC_RESULTS)
+        # execute_process(
+        #     COMMAND git fetch origin +refs/heads/release:refs/remotes/origin/release
+        #     COMMAND git checkout -f -B release origin/release
+        #     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/3rd/woort
+        #     RESULTS_VARIABLE WO_WOORT_SYNC_RESULTS)
 
-        if ("${WO_WOORT_SYNC_RESULTS}" STREQUAL "0;0")
+        # if ("${WO_WOORT_SYNC_RESULTS}" STREQUAL "0;0")
             set(WO_CLONE_WOORT_RESULT 0)
-        else()
-            set(WO_CLONE_WOORT_RESULT 1)
-        endif()
+        # else()
+        #     set(WO_CLONE_WOORT_RESULT 1)
+        # endif()
     else()
         message(STATUS "Fetching WooRT.")
 

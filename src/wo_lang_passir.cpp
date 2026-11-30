@@ -91,116 +91,103 @@ namespace wo
         return binop;
     }
 
+    // The predicate of a comparison operator.
+    static woort_IRv2Predicate comparison_predicate(ast::AstValueBinaryOperator::operator_type op)
+    {
+        switch (op)
+        {
+        case ast::AstValueBinaryOperator::LESS:          return WOORT_IRv2_PRED_LT;
+        case ast::AstValueBinaryOperator::LESS_EQUAL:    return WOORT_IRv2_PRED_LE;
+        case ast::AstValueBinaryOperator::GREATER:       return WOORT_IRv2_PRED_GT;
+        case ast::AstValueBinaryOperator::GREATER_EQUAL: return WOORT_IRv2_PRED_GE;
+        case ast::AstValueBinaryOperator::EQUAL:         return WOORT_IRv2_PRED_EQ;
+        case ast::AstValueBinaryOperator::NOT_EQUAL:     return WOORT_IRv2_PRED_NE;
+        default:
+            wo_error("Unknown comparison operator.");
+            return WOORT_IRv2_PRED_EQ;
+        }
+    }
+
+    // The predicate that holds when the comparison does not.
+    static woort_IRv2Predicate negated_predicate(woort_IRv2Predicate predicate)
+    {
+        switch (predicate)
+        {
+        case WOORT_IRv2_PRED_LT: return WOORT_IRv2_PRED_GE;
+        case WOORT_IRv2_PRED_LE: return WOORT_IRv2_PRED_GT;
+        case WOORT_IRv2_PRED_GT: return WOORT_IRv2_PRED_LE;
+        case WOORT_IRv2_PRED_GE: return WOORT_IRv2_PRED_LT;
+        case WOORT_IRv2_PRED_EQ: return WOORT_IRv2_PRED_NE;
+        default:                 return WOORT_IRv2_PRED_EQ;
+        }
+    }
+
     static void emit_optimized_jcc_negated(
         IRCompiler& c,
         ast::AstValueBinaryOperator* binop,
-        const woort_IRValue* left,
-        const woort_IRValue* right,
-        woort_IRLabel* target)
+        const woort_IRv2Value* left,
+        const woort_IRv2Value* right,
+        IRLabel* target)
     {
-        switch (binop->m_operator)
-        {
-        case ast::AstValueBinaryOperator::LESS:          c.jcc_ge(left, right, target); break;
-        case ast::AstValueBinaryOperator::LESS_EQUAL:     c.jcc_gt(left, right, target); break;
-        case ast::AstValueBinaryOperator::GREATER:       c.jcc_le(left, right, target); break;
-        case ast::AstValueBinaryOperator::GREATER_EQUAL:  c.jcc_lt(left, right, target); break;
-        case ast::AstValueBinaryOperator::EQUAL:          c.jcc_ne(left, right, target); break;
-        case ast::AstValueBinaryOperator::NOT_EQUAL:      c.jcc_eq(left, right, target); break;
-        default: wo_error("Unknown comparison operator."); break;
-        }
+        c.jcc_cmp(negated_predicate(comparison_predicate(binop->m_operator)), left, right, target);
     }
 
     static void emit_optimized_jcc_direct(
         IRCompiler& c,
         ast::AstValueBinaryOperator* binop,
-        const woort_IRValue* left,
-        const woort_IRValue* right,
-        woort_IRLabel* target)
+        const woort_IRv2Value* left,
+        const woort_IRv2Value* right,
+        IRLabel* target)
     {
-        switch (binop->m_operator)
-        {
-        case ast::AstValueBinaryOperator::LESS:          c.jcc_lt(left, right, target); break;
-        case ast::AstValueBinaryOperator::LESS_EQUAL:     c.jcc_le(left, right, target); break;
-        case ast::AstValueBinaryOperator::GREATER:       c.jcc_gt(left, right, target); break;
-        case ast::AstValueBinaryOperator::GREATER_EQUAL:  c.jcc_ge(left, right, target); break;
-        case ast::AstValueBinaryOperator::EQUAL:          c.jcc_eq(left, right, target); break;
-        case ast::AstValueBinaryOperator::NOT_EQUAL:      c.jcc_ne(left, right, target); break;
-        default: wo_error("Unknown comparison operator."); break;
-        }
+        c.jcc_cmp(comparison_predicate(binop->m_operator), left, right, target);
     }
 
     bool LangContext::update_instance_storage_and_code_gen_passir(
         lang_ValueInstance* instance,
-        const woort_IRValue* opnumval,
+        const woort_IRv2Value* opnumval,
         const std::optional<uint16_t>& tuple_member_offset)
     {
+        IRCompiler& c = m_ircontext.c();
+        lang_TypeInstance* const type = instance->m_determined_type.value();
+        const woort_IRv2Type ir_type = convert_lang_type_to_irv2_slot(type);
+
+        const woort_IRv2Value* value = opnumval;
+        if (tuple_member_offset.has_value())
+        {
+            // The variable is one field of the tuple.
+            value = c.get(ir_type, opnumval, c.const_int(tuple_member_offset.value()));
+        }
+
         if (instance->m_symbol->m_is_global
             || instance->m_symbol->is_declared_as_static())
         {
             // Is static variable,
-            const woort_IRStaticIndex static_storage =
-                m_ircontext.c().alloc_static();
-
             const bool use_pvalue = m_repl_context.has_value()
                 && m_repl_context.value()->m_pvalue_indirect_for_mutable_statics
                 && instance->m_mutable;
 
-            instance->m_IR_storage.emplace(
-                lang_ValueInstance::Storage(static_storage, use_pvalue));
+            woort_IRv2Global* const slot = c.global(
+                use_pvalue ? WOORT_IRv2_TYPE_PVALUE : ir_type,
+                instance->m_symbol->m_name->c_str());
 
-            m_ircontext.c().record_static_var(
-                instance->m_symbol->m_name->c_str(), static_storage);
+            instance->m_IR_storage.emplace(
+                lang_ValueInstance::Storage(c.global_index(slot), use_pvalue));
+
+            if (use_pvalue)
+                c.store(slot, c.mkpvalue(value));
+            else
+                c.store(slot, c.convert(value, ir_type));
         }
         else
         {
             // Is stack variable.
-            woort_IRValue* const stack_storage =
-                m_ircontext.c().new_value();
+            woort_IRv2Variable* const variable =
+                c.variable(ir_type, instance->m_symbol->m_name->c_str());
 
             instance->m_IR_storage.emplace(
-                lang_ValueInstance::Storage(stack_storage));
+                lang_ValueInstance::Storage(variable));
 
-            m_ircontext.c().record_local_var(
-                instance->m_symbol->m_name->c_str(), stack_storage);
-        }
-
-        auto& storage = instance->m_IR_storage.value();
-
-        if (storage.m_type == lang_ValueInstance::Storage::StorageType::GLOBAL)
-        {
-            const woort_IRValue* store_src;
-            if (tuple_member_offset.has_value())
-            {
-                const uint16_t index = tuple_member_offset.value();
-
-                woort_IRValue* const v =
-                    m_ircontext.c().new_value();
-
-                m_ircontext.c().ldidstruct(v, opnumval, index);
-                store_src = v;
-            }
-            else
-                store_src = opnumval;
-
-            if (storage.m_is_pvalue_indirect)
-            {
-                woort_IRValue* const box = m_ircontext.c().new_value();
-                m_ircontext.c().mkpvalue(box, store_src);
-                m_ircontext.c().store(storage.m_static_index, box);
-            }
-            else
-                m_ircontext.c().store(storage.m_static_index, store_src);
-        }
-        else
-        {
-            wo_assert(storage.m_type == lang_ValueInstance::Storage::StorageType::STACKOFFSET);
-            if (tuple_member_offset.has_value())
-            {
-                const uint16_t index = tuple_member_offset.value();
-                m_ircontext.c().ldidstruct(storage.m_stack_slot, opnumval, index);
-            }
-            else
-                m_ircontext.c().mov(storage.m_stack_slot, opnumval);
+            c.store_var(variable, c.convert(value, ir_type));
         }
         return true;
     }
@@ -208,7 +195,7 @@ namespace wo
     bool LangContext::update_pattern_storage_and_code_gen_passir(
         lexer& lex,
         ast::AstPatternBase* pattern,
-        const woort_IRValue* opnumval,
+        const woort_IRv2Value* opnumval,
         const std::optional<uint16_t>& tuple_member_offset)
     {
         switch (pattern->node_type)
@@ -233,14 +220,14 @@ namespace wo
         {
             AstPatternTuple* pattern_tuple = static_cast<AstPatternTuple*>(pattern);
 
-            const woort_IRValue* tuple_source;
+            const woort_IRv2Value* tuple_source;
             if (tuple_member_offset.has_value())
             {
-                uint16_t index = tuple_member_offset.value();
-                woort_IRValue* tuple_source_for_write = m_ircontext.c().new_value();
-
-                m_ircontext.c().ldidstruct(tuple_source_for_write, opnumval, index);
-                tuple_source = tuple_source_for_write;
+                // The nested tuple is one field of the outer one.
+                tuple_source = m_ircontext.c().get(
+                    WOORT_IRv2_TYPE_STRUCT,
+                    opnumval,
+                    m_ircontext.c().const_int(tuple_member_offset.value()));
             }
             else
                 tuple_source = opnumval;
@@ -354,7 +341,7 @@ namespace wo
     }
     WO_PASS_PROCESSER(AstDefer)
     {
-        // NOTE: Donot generate code for AstDefer, 
+        // NOTE: Donot generate code for AstDefer,
         // code will be generated in AstReturn & AstScope.
 
         return OKAY;
@@ -455,12 +442,12 @@ namespace wo
                     m_ircontext.begin_eval_readonly();
                     if (!pass_final_value(lex, binop->m_left))
                         return FAILED;
-                    auto* left_val = m_ircontext.get_eval_result();
+                    auto* left_val = m_ircontext.take_eval_result();
 
                     m_ircontext.begin_eval_readonly();
                     if (!pass_final_value(lex, binop->m_right))
                         return FAILED;
-                    auto* right_val = m_ircontext.get_eval_result();
+                    auto* right_val = m_ircontext.take_eval_result();
 
                     emit_optimized_jcc_negated(m_ircontext.c(), binop, left_val, right_val,
                         m_ircontext.c().named_label(node, "#if_else"));
@@ -472,7 +459,7 @@ namespace wo
                         return FAILED;
 
                     m_ircontext.c().jccz(
-                        m_ircontext.get_eval_result(),
+                        m_ircontext.take_eval_result(),
                         m_ircontext.c().named_label(node, "#if_else"));
                 }
 
@@ -532,12 +519,12 @@ namespace wo
                     m_ircontext.begin_eval_readonly();
                     if (!pass_final_value(lex, binop->m_left))
                         return FAILED;
-                    auto* left_val = m_ircontext.get_eval_result();
+                    auto* left_val = m_ircontext.take_eval_result();
 
                     m_ircontext.begin_eval_readonly();
                     if (!pass_final_value(lex, binop->m_right))
                         return FAILED;
-                    auto* right_val = m_ircontext.get_eval_result();
+                    auto* right_val = m_ircontext.take_eval_result();
 
                     emit_optimized_jcc_negated(m_ircontext.c(), binop, left_val, right_val,
                         m_ircontext.c().named_label(node, "#while_end"));
@@ -549,7 +536,7 @@ namespace wo
                         return FAILED;
 
                     m_ircontext.c().jccz(
-                        m_ircontext.get_eval_result(),
+                        m_ircontext.take_eval_result(),
                         m_ircontext.c().named_label(node, "#while_end"));
                 }
             }
@@ -656,12 +643,12 @@ namespace wo
                         m_ircontext.begin_eval_readonly();
                         if (!pass_final_value(lex, binop->m_left))
                             return FAILED;
-                        auto* left_val = m_ircontext.get_eval_result();
+                        auto* left_val = m_ircontext.take_eval_result();
 
                         m_ircontext.begin_eval_readonly();
                         if (!pass_final_value(lex, binop->m_right))
                             return FAILED;
-                        auto* right_val = m_ircontext.get_eval_result();
+                        auto* right_val = m_ircontext.take_eval_result();
 
                         emit_optimized_jcc_direct(m_ircontext.c(), binop, left_val, right_val,
                             m_ircontext.c().named_label(node, "#for_begin"));
@@ -673,7 +660,7 @@ namespace wo
                             return FAILED;
 
                         m_ircontext.c().jcc(
-                            m_ircontext.get_eval_result(),
+                            m_ircontext.take_eval_result(),
                             m_ircontext.c().named_label(node, "#for_begin"));
                     }
                 }
@@ -757,12 +744,10 @@ namespace wo
             if (!pass_final_value(lex, node->m_matched_value))
                 return FAILED;
 
-            auto* matching_value = m_ircontext.get_eval_result();
-            woort_IRValue* const matching_index = m_ircontext.c().new_value();
-            m_ircontext.c().ldidstruct(
-                matching_index,
-                matching_value,
-                0);
+            // The union value is a struct: field 0 is the label.
+            const woort_IRv2Value* const matching_value = m_ircontext.take_eval_result();
+            const woort_IRv2Value* const matching_index = m_ircontext.c().get(
+                WOORT_IRv2_TYPE_INT, matching_value, m_ircontext.c().const_int(0));
 
             for (auto& match_case : node->m_cases)
             {
@@ -777,11 +762,10 @@ namespace wo
         }
         else if (state == HOLD)
         {
-            m_ircontext.c().panic(m_ircontext.c().load_imm_string(
-                wstring_pool::get_pstr(
-                    "Bad label for union: '"
-                    + std::string(get_type_name(node->m_matched_value->m_LANG_determined_type.value()))
-                    + "', may be bad value returned by the external function.")));
+            m_ircontext.c().panic(m_ircontext.c().const_string(
+                "Bad label for union: '"
+                + std::string(get_type_name(node->m_matched_value->m_LANG_determined_type.value()))
+                + "', may be bad value returned by the external function."));
 
             m_ircontext.c().bind(m_ircontext.c().named_label(node, "#match_end"));
         }
@@ -792,9 +776,10 @@ namespace wo
         if (state == UNPROCESSED)
         {
             if (node->m_LANG_case_label_or_takeplace.has_value())
-                m_ircontext.c().jcc_ne(
+                m_ircontext.c().jcc_cmp(
+                    WOORT_IRv2_PRED_NE,
                     node->m_IR_matching_index_opnum_MUST_BE_CLEAR_FOR_REPL.value(),
-                    m_ircontext.c().load_imm_int(node->m_LANG_case_label_or_takeplace.value()),
+                    m_ircontext.c().const_int(node->m_LANG_case_label_or_takeplace.value()),
                     m_ircontext.c().named_label(node, "#match_case_end"));
 
             if (node->m_pattern->node_type == AstBase::AST_PATTERN_UNION)
@@ -804,6 +789,7 @@ namespace wo
                 {
                     AstPatternBase* pattern_base = pattern_union->m_field.value();
 
+                    // The payload is field 1 of the union value.
                     update_pattern_storage_and_code_gen_passir(
                         lex,
                         pattern_base,
@@ -845,14 +831,14 @@ namespace wo
                 if (attribute->m_lifecycle.has_value()
                     && attribute->m_lifecycle.value() == AstDeclareAttribue::lifecycle_attrib::STATIC)
                 {
-                    node->m_IR_static_init_flag_global_offset = m_ircontext.c().alloc_static();
+                    node->m_IR_static_init_flag = m_ircontext.c().global(WOORT_IRv2_TYPE_INT, nullptr);
                 }
             }
 
-            if (node->m_IR_static_init_flag_global_offset.has_value())
+            if (node->m_IR_static_init_flag.has_value())
             {
                 /*
-                    jifinited _static_end if ALOAD flag != 0
+                    once _static_end  ALOAD flag != 0, or claimed by another thread
 
                     ..init..
 
@@ -861,8 +847,8 @@ namespace wo
                 _static_end:
                 */
 
-                m_ircontext.c().jifinited(
-                    node->m_IR_static_init_flag_global_offset.value(),
+                m_ircontext.c().once(
+                    node->m_IR_static_init_flag.value(),
                     m_ircontext.c().named_label(node, "#static_end"));
             }
 
@@ -871,11 +857,11 @@ namespace wo
         }
         if (state == HOLD)
         {
-            if (node->m_IR_static_init_flag_global_offset.has_value())
+            if (node->m_IR_static_init_flag.has_value())
             {
                 m_ircontext.c().astore(
-                    node->m_IR_static_init_flag_global_offset.value(),
-                    m_ircontext.c().load_imm_int(2));
+                    node->m_IR_static_init_flag.value(),
+                    m_ircontext.c().const_int(2));
                 m_ircontext.c().bind(
                     m_ircontext.c().named_label(node, "#static_end"));
             }
@@ -929,7 +915,7 @@ namespace wo
         case AstBase::AST_PATTERN_TAKEPLACE:
             m_ircontext.eval_and_ignore();
             if (!pass_final_value(lex, node->m_init_value))
-                // Failed 
+                // Failed
                 return FAILED;
 
             return OKAY;
@@ -1001,7 +987,7 @@ namespace wo
                             // We still eval the function to let compiler know the function.
                             m_ircontext.eval_and_ignore();
                             if (!pass_final_value(lex, function.value()))
-                                // Failed 
+                                // Failed
                                 return FAILED;
                         }
                     }
@@ -1013,61 +999,15 @@ namespace wo
                         if (template_value_instance->m_IR_storage.has_value())
                             continue;
 
-                        bool pvalue_boxing = false;
-                        if (template_value_instance->m_symbol->m_is_global
-                            || template_value_instance->m_symbol->is_declared_as_static())
-                        {
-                            // Is static variable,
-                            const woort_IRStaticIndex static_storage =
-                                m_ircontext.c().alloc_static();
-
-                            const bool use_pvalue = m_repl_context.has_value()
-                                && m_repl_context.value()->m_pvalue_indirect_for_mutable_statics
-                                && template_value_instance->m_mutable;
-
-                            template_value_instance->m_IR_storage.emplace(
-                                lang_ValueInstance::Storage(static_storage, use_pvalue));
-
-                            m_ircontext.c().record_static_var(
-                                template_value_instance->m_symbol->m_name->c_str(), static_storage);
-
-                            if (use_pvalue)
-                            {
-                                pvalue_boxing = true;
-                                m_ircontext.begin_eval_readonly();
-                            }
-                            else
-                                m_ircontext.eval_to_assign_static(static_storage, node);
-                        }
-                        else
-                        {
-                            // Is stack variable.
-                            woort_IRValue* const stack_storage =
-                                m_ircontext.c().new_value();
-
-                            template_value_instance->m_IR_storage.emplace(
-                                lang_ValueInstance::Storage(stack_storage));
-
-                            m_ircontext.c().record_local_var(
-                                template_value_instance->m_symbol->m_name->c_str(), stack_storage);
-
-                            m_ircontext.eval_to_assign(stack_storage, node);
-                        }
+                        const bool pvalue_boxing = begin_variable_init(
+                            template_value_instance,
+                            static_cast<AstValueBase*>(template_instance->m_ast));
 
                         if (!pass_final_value(lex, static_cast<AstValueBase*>(template_instance->m_ast)))
-                            // Failed 
+                            // Failed
                             return FAILED;
 
-                        if (pvalue_boxing)
-                        {
-                            const woort_IRValue* const init_val = m_ircontext.get_eval_result();
-                            woort_IRValue* const box = m_ircontext.c().new_value();
-                            m_ircontext.c().mkpvalue(box, init_val);
-                            m_ircontext.c().store(
-                                template_value_instance->m_IR_storage.value().m_static_index, box);
-                        }
-                        else
-                            m_ircontext.pop_eval_result();
+                        end_variable_init(template_value_instance, pvalue_boxing);
                     }
                 }
             }
@@ -1081,7 +1021,7 @@ namespace wo
                 {
                     m_ircontext.eval_and_ignore();
                     if (!pass_final_value(lex, function.value()))
-                        // Failed 
+                        // Failed
                         return FAILED;
                 }
             }
@@ -1089,61 +1029,16 @@ namespace wo
             {
                 // Not template, but need storage.
                 wo_assert(!pattern_symbol->m_value_instance->m_IR_storage.has_value());
-                bool pvalue_boxing = false;
-                if (pattern_symbol->m_value_instance->m_symbol->m_is_global
-                    || pattern_symbol->m_value_instance->m_symbol->is_declared_as_static())
-                {
-                    // Is static variable,
-                    const woort_IRStaticIndex static_storage =
-                        m_ircontext.c().alloc_static();
 
-                    const bool use_pvalue = m_repl_context.has_value()
-                        && m_repl_context.value()->m_pvalue_indirect_for_mutable_statics
-                        && pattern_symbol->m_value_instance->m_mutable;
-
-                    pattern_symbol->m_value_instance->m_IR_storage.emplace(
-                        lang_ValueInstance::Storage(static_storage, use_pvalue));
-
-                    m_ircontext.c().record_static_var(
-                        pattern_symbol->m_value_instance->m_symbol->m_name->c_str(), static_storage);
-
-                    if (use_pvalue)
-                    {
-                        pvalue_boxing = true;
-                        m_ircontext.begin_eval_readonly();
-                    }
-                    else
-                        m_ircontext.eval_to_assign_static(static_storage, node);
-                }
-                else
-                {
-                    // Is stack variable.
-                    woort_IRValue* const stack_storage =
-                        m_ircontext.c().new_value();
-
-                    pattern_symbol->m_value_instance->m_IR_storage.emplace(
-                        lang_ValueInstance::Storage(stack_storage));
-
-                    m_ircontext.c().record_local_var(
-                        pattern_symbol->m_value_instance->m_symbol->m_name->c_str(), stack_storage);
-
-                    m_ircontext.eval_to_assign(stack_storage, node);
-                }
+                const bool pvalue_boxing = begin_variable_init(
+                    pattern_symbol->m_value_instance,
+                    static_cast<AstValueBase*>(node->m_init_value));
 
                 if (!pass_final_value(lex, static_cast<AstValueBase*>(node->m_init_value)))
-                    // Failed 
+                    // Failed
                     return FAILED;
 
-                if (pvalue_boxing)
-                {
-                    const woort_IRValue* const init_val = m_ircontext.get_eval_result();
-                    woort_IRValue* const box = m_ircontext.c().new_value();
-                    m_ircontext.c().mkpvalue(box, init_val);
-                    m_ircontext.c().store(
-                        pattern_symbol->m_value_instance->m_IR_storage.value().m_static_index, box);
-                }
-                else
-                    m_ircontext.pop_eval_result();
+                end_variable_init(pattern_symbol->m_value_instance, pvalue_boxing);
             }
             return OKAY;
         }
@@ -1154,20 +1049,20 @@ namespace wo
             {
                 m_ircontext.eval_and_ignore();
                 if (!pass_final_value(lex, node->m_init_value))
-                    // Failed 
+                    // Failed
                     return FAILED;
             }
             else
             {
                 m_ircontext.begin_eval_readonly();
                 if (!pass_final_value(lex, node->m_init_value))
-                    // Failed 
+                    // Failed
                     return FAILED;
 
-                auto* result_opnum = m_ircontext.get_eval_result();
+                const woort_IRv2Value* const result_value = m_ircontext.take_eval_result();
 
                 bool update_result = update_pattern_storage_and_code_gen_passir(
-                    lex, node->m_pattern, result_opnum, std::nullopt);
+                    lex, node->m_pattern, result_value, std::nullopt);
 
                 if (!update_result)
                     return FAILED;
@@ -1188,24 +1083,13 @@ namespace wo
 
             if (node->m_value.has_value())
             {
-                if (node->m_LANG_defer_instances.empty())
-                    m_ircontext.begin_eval_readonly();
-                else
-                {
-                    woort_IRValue* v = m_ircontext.c().new_value();
-                    m_ircontext.eval_to_assign(v, node);
-
-                    node->m_IR_return_value_may_none_MUST_BE_CLEAR_FOR_REPL.emplace(v);
-                }
-
+                // The value goes first: the deferred blocks run after it is computed.
+                m_ircontext.begin_eval_readonly();
                 if (!pass_final_value(lex, node->m_value.value()))
                     return FAILED;
 
-                if (node->m_IR_return_value_may_none_MUST_BE_CLEAR_FOR_REPL.has_value())
-                    m_ircontext.pop_eval_result();
-                else
-                    node->m_IR_return_value_may_none_MUST_BE_CLEAR_FOR_REPL.emplace(
-                        m_ircontext.get_eval_result());
+                node->m_IR_return_value_may_none_MUST_BE_CLEAR_FOR_REPL.emplace(
+                    m_ircontext.take_eval_result());
             }
 
             WO_CONTINUE_PROCESS_LIST(node->m_LANG_defer_instances);
@@ -1213,29 +1097,51 @@ namespace wo
         }
         else if (state == HOLD)
         {
+            // Only a void value is no return value: pass 1 types some expressions
+            // as `nothing` (see AstValueMakeUnion) although they do carry one.
             bool is_ret_void = true;
             if (node->m_IR_return_value_may_none_MUST_BE_CLEAR_FOR_REPL.has_value())
             {
-                lang_TypeInstance* const ret_type =
-                    node->m_value.value()->m_LANG_determined_type.value();
+                const auto ret_type =
+                    node->m_value.value()->m_LANG_determined_type.value()
+                        ->get_determined_type().value()->m_base_type;
 
-                if (lang_TypeInstance::DeterminedType::base_type::VOID
-                    != ret_type->get_determined_type().value()->m_base_type)
-                {
+                if (lang_TypeInstance::DeterminedType::VOID != ret_type)
                     is_ret_void = false;
-                }
             }
 
-            if (is_ret_void)
+            IRCompiler& c = m_ircontext.c();
+
+            if (!node->m_LANG_belong_function_may_null_if_outside.has_value())
             {
-                if (node->m_LANG_belong_function_may_null_if_outside.has_value())
-                    m_ircontext.c().ret_void();
-                else
-                    m_ircontext.c().ret(m_ircontext.c().load_imm_int(0));
+                // Outside a function is the entry, which returns an int.
+                c.ret(c.const_int(0));
             }
             else
             {
-                m_ircontext.c().ret(node->m_IR_return_value_may_none_MUST_BE_CLEAR_FOR_REPL.value());
+                ast::AstValueFunction* const function =
+                    node->m_LANG_belong_function_may_null_if_outside.value();
+
+                const woort_IRv2Type return_type =
+                    convert_lang_type_to_irv2(function->m_LANG_determined_return_type.value());
+
+                /* OPTIONAL */ const woort_IRv2Value* value =
+                    is_ret_void ? nullptr : node->m_IR_return_value_may_none_MUST_BE_CLEAR_FOR_REPL.value();
+
+                if (return_type == WOORT_IRv2_TYPE_VOID)
+                    value = nullptr;
+                else
+                {
+                    value = c.convert(value, return_type);
+
+                    // An expression typed `nothing` need not carry a value of the
+                    // function's type (a call that only panics hands out junk), and
+                    // nothing reads what is returned on such a path.
+                    if (value == nullptr || woort_IRv2_type_of(value) != return_type)
+                        value = c.never_read_value(return_type);
+                }
+
+                c.ret(value);
             }
         }
         return WO_EXCEPT_ERROR(state, OKAY);
@@ -1310,81 +1216,73 @@ namespace wo
                 return false;
             }
         }
-        // Print a literal (already-interned) string via echo.
-        static void emit_echo_str(
-            IRCompiler* c,
-            woort_IRConstantIndex echo,
-            const woort_IRValue* repl_printer,
-            wo_pstring_t str)
+
+        /*
+            The REPL echo calls natives of the builtin library. The woostd_repl_print_*
+            ones are variadic: argument 0 is the number of the arguments after it,
+            argument 1 is the session's REPL printer, then come the values.
+        */
+        static woort_IRv2Native* echo_normal(IRCompiler* c)
         {
-            c->pushchk(c->load_imm_string(str));
-            c->pushchk(repl_printer);
-            c->pushchk(c->load_imm_int(2));
-            c->callnfp(echo, 3, nullptr);
+            return c->native(
+                rslib_extern_symbols::g_builtin_repl_print_normal,
+                WOORT_IRv2_TYPE_VOID, nullptr, nullptr);
         }
 
-        // Box a primitive (int/real/bool) value into a dynamic value so it can
-        // be displayed generically. No-op for non-primitive types.
-        static void emit_boxdyn_if_primitive(
-            IRCompiler* c,
-            woort_IRValue* value,
-            const lang_TypeInstance::DeterminedType* det_type)
+        static woort_IRv2Native* echo_debug(IRCompiler* c)
         {
-            switch (det_type->m_base_type)
-            {
-            case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                c->boxdyn(value, WOORT_BOX_VALUE_TYPE_INT, value);
-                break;
-            case lang_TypeInstance::DeterminedType::base_type::REAL:
-                c->boxdyn(value, WOORT_BOX_VALUE_TYPE_REAL, value);
-                break;
-            case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                c->boxdyn(value, WOORT_BOX_VALUE_TYPE_BOOL, value);
-                break;
-            default:
-                break;
-            }
+            return c->native(
+                rslib_extern_symbols::g_builtin_repl_print_debug,
+                WOORT_IRv2_TYPE_VOID, nullptr, nullptr);
+        }
+
+        // Prints a literal (already-interned) string via echo.
+        static void emit_echo_str(
+            IRCompiler* c,
+            woort_IRv2Native* echo,
+            const woort_IRv2Value* repl_printer,
+            std::string_view str)
+        {
+            c->call_native(echo, { c->const_int(2), repl_printer, c->const_string(str) });
         }
 
         static void emit_tuple_display(
             IRCompiler* c,
-            woort_IRConstantIndex echo,
-            const woort_IRValue* repl_printer,
-            const woort_IRValue* boxed_val,
+            woort_IRv2Native* echo,
+            const woort_IRv2Value* repl_printer,
+            const woort_IRv2Value* tuple_value,
             const lang_TypeInstance::DeterminedType* dt)
         {
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr("("));
+            emit_echo_str(c, echo, repl_printer, "(");
 
             uint32_t idx = 0;
-            woort_IRValue* const elem_value = c->new_value();
-            for (auto& elem_type_instance : dt->m_external_type_description.m_tuple->m_element_types)
+            for (auto* elem_type_instance : dt->m_external_type_description.m_tuple->m_element_types)
             {
                 if (idx != 0)
                 {
-                    emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr(", "));
+                    emit_echo_str(c, echo, repl_printer, ", ");
                 }
 
-                const lang_TypeInstance::DeterminedType* const elem_type =
-                    elem_type_instance->get_determined_type().value();
-
-                c->ldidstruct(elem_value, boxed_val, idx);
-                emit_boxdyn_if_primitive(c, elem_value, elem_type);
+                const woort_IRv2Value* const elem_value = c->get(
+                    convert_lang_type_to_irv2_slot(elem_type_instance),
+                    tuple_value,
+                    c->const_int(idx));
 
                 generate_ir_displayer(c, repl_printer, elem_value, elem_type_instance);
                 ++idx;
             }
 
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr(")"));
+            emit_echo_str(c, echo, repl_printer, ")");
         }
 
         static void emit_struct_display(
             IRCompiler* c,
-            woort_IRConstantIndex echo,
-            const woort_IRValue* repl_printer,
-            const woort_IRValue* boxed_val,
+            woort_IRv2Native* echo,
+            const woort_IRv2Value* repl_printer,
+            const woort_IRv2Value* struct_value,
             const lang_TypeInstance::DeterminedType* dt)
         {
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr("struct{"));
+            emit_echo_str(c, echo, repl_printer, "struct{");
 
             std::vector<std::pair<wo_pstring_t,
                 const lang_TypeInstance::DeterminedType::Struct::StructMember*>>
@@ -1399,43 +1297,42 @@ namespace wo
                 { return a.second->m_offset < b.second->m_offset; });
 
             bool first = true;
-            woort_IRValue* const member_value = c->new_value();
             for (auto& [name, member] : sorted_members)
             {
                 if (!first)
                 {
-                    emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr(", "));
+                    emit_echo_str(c, echo, repl_printer, ", ");
                 }
 
-                c->pushchk(c->load_imm_string(wstring_pool::get_pstr("= ")));
-                c->pushchk(c->load_imm_string(name));
-                c->pushchk(repl_printer);
-                c->pushchk(c->load_imm_int(3));
-                c->callnfp(echo, 4, nullptr);
+                c->call_native(echo, {
+                    c->const_int(3),
+                    repl_printer,
+                    c->const_string(*name),
+                    c->const_string("= ") });
 
-                const lang_TypeInstance::DeterminedType* const member_type =
-                    member->m_member_type->get_determined_type().value();
-
-                c->ldidstruct(member_value, boxed_val, (uint32_t)member->m_offset);
-                emit_boxdyn_if_primitive(c, member_value, member_type);
+                const woort_IRv2Value* const member_value = c->get(
+                    convert_lang_type_to_irv2_slot(member->m_member_type),
+                    struct_value,
+                    c->const_int((woort_Int)member->m_offset));
 
                 generate_ir_displayer(c, repl_printer, member_value, member->m_member_type);
                 first = false;
             }
 
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr("}"));
+            emit_echo_str(c, echo, repl_printer, "}");
         }
 
         static void emit_union_display(
             IRCompiler* c,
-            woort_IRConstantIndex echo,
-            const woort_IRValue* repl_printer,
-            const woort_IRValue* boxed_val,
+            woort_IRv2Native* echo,
+            const woort_IRv2Value* repl_printer,
+            const woort_IRv2Value* union_value,
             lang_TypeInstance* t,
             const lang_TypeInstance::DeterminedType* dt)
         {
-            woort_IRValue* const tag = c->new_value();
-            c->ldidstruct(tag, boxed_val, 0);
+            // The union value is a struct: field 0 is the label, field 1 the item.
+            const woort_IRv2Value* const tag =
+                c->get(WOORT_IRv2_TYPE_INT, union_value, c->const_int(0));
 
             std::vector<std::pair<wo_pstring_t,
                 const lang_TypeInstance::DeterminedType::Union::UnionMember*>>
@@ -1449,156 +1346,138 @@ namespace wo
                 [](const auto& a, const auto& b)
                 { return a.second->m_label < b.second->m_label; });
 
-            wo_pstring_t type_prefix = wstring_pool::get_pstr(
-                *t->m_symbol->m_name + "::");
+            const std::string type_prefix = *t->m_symbol->m_name + "::";
 
-            woort_IRLabel* const union_display_end = c->new_label();
+            IRLabel* const union_display_end = c->new_label();
 
             for (const auto& [label_name, member] : sorted_labels)
             {
-                woort_IRLabel* const next_check = c->new_label();
+                IRLabel* const next_check = c->new_label();
 
-                c->jcc_ne(tag, c->load_imm_int(member->m_label), next_check);
+                c->jcc_cmp(
+                    WOORT_IRv2_PRED_NE,
+                    tag,
+                    c->const_int((woort_Int)member->m_label),
+                    next_check);
 
                 emit_echo_str(c, echo, repl_printer, type_prefix);
-                emit_echo_str(c, echo, repl_printer, label_name);
+                emit_echo_str(c, echo, repl_printer, *label_name);
 
                 if (member->m_item_type.has_value())
                 {
-                    emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr("("));
+                    emit_echo_str(c, echo, repl_printer, "(");
 
-                    woort_IRValue* const item_value = c->new_value();
-                    c->ldidstruct(item_value, boxed_val, 1);
-
-                    const lang_TypeInstance::DeterminedType* const item_det_type =
-                        member->m_item_type.value()->get_determined_type().value();
-                    emit_boxdyn_if_primitive(c, item_value, item_det_type);
+                    const woort_IRv2Value* const item_value = c->get(
+                        convert_lang_type_to_irv2_slot(member->m_item_type.value()),
+                        union_value,
+                        c->const_int(1));
 
                     generate_ir_displayer(c, repl_printer, item_value, member->m_item_type.value());
 
-                    emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr(")"));
+                    emit_echo_str(c, echo, repl_printer, ")");
                 }
 
                 c->jmp(union_display_end);
                 c->bind(next_check);
             }
 
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr("<bad union>"));
+            emit_echo_str(c, echo, repl_printer, "<bad union>");
 
             c->bind(union_display_end);
         }
 
         static void emit_dict_mapping_display(
             IRCompiler* c,
-            woort_IRConstantIndex echo,
-            const woort_IRValue* repl_printer,
-            const woort_IRValue* boxed_val,
+            woort_IRv2Native* echo,
+            const woort_IRv2Value* repl_printer,
+            const woort_IRv2Value* dict_value,
             const lang_TypeInstance::DeterminedType* dt)
         {
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr("{"));
+            emit_echo_str(c, echo, repl_printer, "{");
+
+            lang_TypeInstance* const key_type =
+                dt->m_external_type_description.m_dictionary_or_mapping->m_key_type;
+            lang_TypeInstance* const value_type =
+                dt->m_external_type_description.m_dictionary_or_mapping->m_value_type;
 
             // keys = map_keys(dict)
-            woort_IRValue* const dict_keys = c->new_value();
-            c->pushchk(boxed_val);
-            c->callnfp(
-                c->imm_extern_function(
-                    rslib_extern_symbols::g_builtin_map_keys),
-                1,
-                dict_keys);
+            woort_IRv2Native* const map_keys = c->native(
+                rslib_extern_symbols::g_builtin_map_keys, WOORT_IRv2_TYPE_VEC, nullptr, nullptr);
+            const woort_IRv2Value* const dict_keys = c->call_native(map_keys, { dict_value });
 
             // len = array_len(keys)
-            woort_IRValue* const dict_len = c->new_value();
-            c->pushchk(dict_keys);
-            c->callnfp(
-                c->imm_extern_function(
-                    rslib_extern_symbols::g_builtin_array_len),
-                1,
-                dict_len);
+            woort_IRv2Native* const array_len = c->native(
+                rslib_extern_symbols::g_builtin_array_len, WOORT_IRv2_TYPE_INT, nullptr, nullptr);
+            const woort_IRv2Value* const dict_len = c->call_native(array_len, { dict_keys });
 
-            woort_IRValue* const dict_i = c->new_value();
-            c->load(dict_i, c->imm_int(0));
+            // for (i = 0; i < len; ++i) { [", " if i != 0] key display ": " value display }
+            woort_IRv2Variable* const dict_i = c->variable(WOORT_IRv2_TYPE_INT, nullptr);
+            c->store_var(dict_i, c->const_int(0));
 
-            woort_IRLabel* const loop_begin = c->new_label();
-            woort_IRLabel* const loop_cond = c->new_label();
+            IRLabel* const loop_begin = c->new_label();
+            IRLabel* const comma_end = c->new_label();
 
-            c->jmp(loop_cond);
             c->bind(loop_begin);
 
-            woort_IRLabel* const display_comma_end = c->new_label();
-            c->jccz(dict_i, display_comma_end);
-
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr(", "));
-
-            c->bind(display_comma_end);
+            // A comma before every pair but the first.
+            c->jcc_cmp(WOORT_IRv2_PRED_EQ, c->load_var(dict_i), c->const_int(0), comma_end);
+            emit_echo_str(c, echo, repl_printer, ", ");
+            c->bind(comma_end);
 
             // key = keys[i]
-            woort_IRValue* const dict_key = c->new_value();
-            c->ldidvecx(dict_key, dict_keys, dict_i);
+            const woort_IRv2Value* const dict_key = c->get(
+                convert_lang_type_to_irv2_slot(key_type), dict_keys, c->load_var(dict_i));
 
             // Display key
-            generate_ir_displayer(
-                c,
-                repl_printer,
-                dict_key,
-                dt->m_external_type_description.m_dictionary_or_mapping->m_key_type);
+            generate_ir_displayer(c, repl_printer, dict_key, key_type);
 
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr(": "));
+            emit_echo_str(c, echo, repl_printer, ": ");
 
             // val = dict[key]
-            woort_IRValue* const dict_val = c->new_value();
-            c->ldiddictxx(dict_val, boxed_val, dict_key);
+            const woort_IRv2Value* const dict_val = c->get(
+                WOORT_IRv2_TYPE_DYN, dict_value, c->box(dict_key));
 
             // Display value
-            generate_ir_displayer(
-                c,
-                repl_printer,
-                dict_val,
-                dt->m_external_type_description.m_dictionary_or_mapping->m_value_type);
+            generate_ir_displayer(c, repl_printer, dict_val, value_type);
 
-            c->addi(dict_i, dict_i, c->load_imm_int(1));
-            c->bind(loop_cond);
+            c->store_var(dict_i, c->add(c->load_var(dict_i), c->const_int(1)));
 
-            c->jcc_lt(dict_i, dict_len, loop_begin);
+            c->jcc_cmp(WOORT_IRv2_PRED_LT, c->load_var(dict_i), dict_len, loop_begin);
 
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr("}"));
+            emit_echo_str(c, echo, repl_printer, "}");
         }
 
         static void emit_array_vector_display(
             IRCompiler* c,
-            woort_IRConstantIndex echo,
-            const woort_IRValue* repl_printer,
-            const woort_IRValue* boxed_val,
+            woort_IRv2Native* echo,
+            const woort_IRv2Value* repl_printer,
+            const woort_IRv2Value* vec_value,
             const lang_TypeInstance::DeterminedType* dt)
         {
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr("["));
+            emit_echo_str(c, echo, repl_printer, "[");
 
-            woort_IRValue* const vec_len = c->new_value();
+            // len = array_len(vec)
+            woort_IRv2Native* const array_len = c->native(
+                rslib_extern_symbols::g_builtin_array_len, WOORT_IRv2_TYPE_INT, nullptr, nullptr);
+            const woort_IRv2Value* const vec_len = c->call_native(array_len, { vec_value });
 
-            c->pushchk(boxed_val);
-            c->callnfp(
-                c->imm_extern_function(
-                    rslib_extern_symbols::g_builtin_array_len),
-                1,
-                vec_len);
+            woort_IRv2Variable* const vec_i = c->variable(WOORT_IRv2_TYPE_INT, nullptr);
+            c->store_var(vec_i, c->const_int(0));
 
-            woort_IRValue* const vec_i = c->new_value();
-            c->load(vec_i, c->imm_int(0));
+            IRLabel* const loop_begin = c->new_label();
+            IRLabel* const comma_end = c->new_label();
 
-            woort_IRLabel* const loop_begin = c->new_label();
-            woort_IRLabel* const loop_cond = c->new_label();
-
-            c->jmp(loop_cond);
             c->bind(loop_begin);
 
-            woort_IRLabel* const display_comma_end = c->new_label();
-            c->jccz(vec_i, display_comma_end);
+            // A comma before every element but the first.
+            c->jcc_cmp(WOORT_IRv2_PRED_EQ, c->load_var(vec_i), c->const_int(0), comma_end);
+            emit_echo_str(c, echo, repl_printer, ", ");
+            c->bind(comma_end);
 
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr(", "));
-
-            c->bind(display_comma_end);
-
-            woort_IRValue* const element = c->new_value();
-            c->ldidvecx(element, boxed_val, vec_i);
+            const woort_IRv2Value* const element = c->get(
+                convert_lang_type_to_irv2_slot(dt->m_external_type_description.m_array_or_vector->m_element_type),
+                vec_value,
+                c->load_var(vec_i));
 
             generate_ir_displayer(
                 c,
@@ -1606,18 +1485,18 @@ namespace wo
                 element,
                 dt->m_external_type_description.m_array_or_vector->m_element_type);
 
-            c->addi(vec_i, vec_i, c->load_imm_int(1));
-            c->bind(loop_cond);
+            c->store_var(vec_i, c->add(c->load_var(vec_i), c->const_int(1)));
 
-            c->jcc_lt(vec_i, vec_len, loop_begin);
+            c->jcc_cmp(WOORT_IRv2_PRED_LT, c->load_var(vec_i), vec_len, loop_begin);
 
-            emit_echo_str(c, echo, repl_printer, wstring_pool::get_pstr("]"));
+            emit_echo_str(c, echo, repl_printer, "]");
         }
 
+        // Displays value, of type t, through the REPL printer.
         static void generate_ir_displayer(
             IRCompiler* c,
-            const woort_IRValue* repl_printer,
-            const woort_IRValue* boxed_val,
+            const woort_IRv2Value* repl_printer,
+            const woort_IRv2Value* value,
             lang_TypeInstance* t)
         {
             TypeWalkingSet walking_set;
@@ -1626,52 +1505,37 @@ namespace wo
                 // No aggregate to walk: display it directly via debug_print.
                 if (t->is_based_on_void_in_IR())
                 {
-                    const woort_IRConstantIndex echo =
-                        c->imm_extern_function(
-                            rslib_extern_symbols::g_builtin_repl_print_normal);
-
-                    c->pushchk(c->load_imm_string(wstring_pool::get_pstr("(void)")));
-                    c->pushchk(repl_printer);
-                    c->pushchk(c->load_imm_int(2));
-                    c->callnfp(echo, 3, nullptr);
+                    emit_echo_str(c, echo_normal(c), repl_printer, "(void)");
                 }
                 else
                 {
-                    const woort_IRConstantIndex echo_detail =
-                        c->imm_extern_function(
-                            rslib_extern_symbols::g_builtin_repl_print_debug);
-
-                    c->pushchk(boxed_val);
-                    c->pushchk(repl_printer);
-                    c->pushchk(c->load_imm_int(2));
-                    c->callnfp(echo_detail, 3, nullptr);
+                    // debug_print(printer, value)
+                    c->call_native(echo_debug(c), { c->const_int(2), repl_printer, c->box(value) });
                 }
                 return;
             }
 
-            const woort_IRConstantIndex echo =
-                c->imm_extern_function(
-                    rslib_extern_symbols::g_builtin_repl_print_normal);
+            woort_IRv2Native* const echo = echo_normal(c);
 
             auto* const determined_type = t->get_determined_type().value();
             switch (determined_type->m_base_type)
             {
             case lang_TypeInstance::DeterminedType::base_type::TUPLE:
-                emit_tuple_display(c, echo, repl_printer, boxed_val, determined_type);
+                emit_tuple_display(c, echo, repl_printer, value, determined_type);
                 break;
             case lang_TypeInstance::DeterminedType::base_type::STRUCT:
-                emit_struct_display(c, echo, repl_printer, boxed_val, determined_type);
+                emit_struct_display(c, echo, repl_printer, value, determined_type);
                 break;
             case lang_TypeInstance::DeterminedType::base_type::UNION:
-                emit_union_display(c, echo, repl_printer, boxed_val, t, determined_type);
+                emit_union_display(c, echo, repl_printer, value, t, determined_type);
                 break;
             case lang_TypeInstance::DeterminedType::base_type::DICTIONARY:
             case lang_TypeInstance::DeterminedType::base_type::MAPPING:
-                emit_dict_mapping_display(c, echo, repl_printer, boxed_val, determined_type);
+                emit_dict_mapping_display(c, echo, repl_printer, value, determined_type);
                 break;
             case lang_TypeInstance::DeterminedType::base_type::ARRAY:
             case lang_TypeInstance::DeterminedType::base_type::VECTOR:
-                emit_array_vector_display(c, echo, repl_printer, boxed_val, determined_type);
+                emit_array_vector_display(c, echo, repl_printer, value, determined_type);
                 break;
             default:
                 wo_error("Cannot be here.");
@@ -1687,16 +1551,16 @@ namespace wo
         if (!pass_final_value(lex, node->m_expression))
             return FAILED;
 
-        // Load the session REPL printer pointer as an integer immediate so the
+        // Load the session REPL printer pointer as an integer constant so the
         // woostd_repl_print_* native functions receive it (slot 1) ahead of the
         // echoed values. m_repl_context is always set for REPL AST nodes.
-        const woort_IRValue* const repl_printer = m_ircontext.c().load_imm_int(
+        const woort_IRv2Value* const repl_printer = m_ircontext.c().const_int(
             (woort_Int)(uintptr_t)m_repl_context.value()->m_repl_printer);
 
         REPLEchoIRGenerator::generate_ir_displayer(
             &m_ircontext.c(),
             repl_printer,
-            m_ircontext.get_eval_result(),
+            m_ircontext.take_eval_result(),
             node->m_expression->m_LANG_determined_type.value());
 
         return OKAY;
@@ -1713,229 +1577,91 @@ namespace wo
         wo_error("Should not be here.");
         return OKAY;
     }
+
+    /*
+        Takes the results of the last `count` evaluated children: they come back
+        last evaluated on top. A child may hand over several values (an unpack),
+        they are appended in order.
+    */
+    static void take_eval_values(
+        BytecodeGenerateContext& ctx,
+        size_t count,
+        std::vector<const woort_IRv2Value*>& out)
+    {
+        std::vector<std::vector<const woort_IRv2Value*>> results(count);
+        for (size_t i = count; i-- > 0; )
+            results[i] = ctx.take_eval_results();
+
+        for (const auto& result : results)
+            out.insert(out.end(), result.begin(), result.end());
+    }
+
+    /*
+        The closure of a function literal: a constant when it captures nothing,
+        otherwise it is built here, from what the captured variables hold at this
+        point.
+    */
+    static const woort_IRv2Value* make_closure(LangContext& lang, ast::AstValueFunction* node)
+    {
+        if (node->m_LANG_captured_context.m_captured_variables.empty())
+            return lang.function_value(node);
+
+        woort_IRv2Function* const ir_function = lang.ir_function_of(node);
+        if (ir_function == nullptr)
+            return nullptr;
+
+        // Captures are copied by value, in the order the callee reads them.
+        std::vector<const woort_IRv2Value*> captures;
+        for (const auto& [captured_from_value, _useless] : node->m_LANG_captured_context.m_captured_variables)
+        {
+            (void)_useless;
+
+            captures.push_back(lang.m_ircontext.load_storage(
+                captured_from_value->m_IR_storage.value(),
+                captured_from_value->m_determined_type.value()));
+        }
+
+        return lang.m_ircontext.c().mkclosure(ir_function, captures);
+    }
+
     WO_PASS_PROCESSER(AstValueFunction)
     {
         wo_assert(state == UNPROCESSED);
 
-        // Clear stale IR state from prior compilation (REPL re-compile).
-        node->m_IR_function_MUST_BE_CLEAR_FOR_REPL.reset();
-
         m_ircontext.m_being_used_function_instance.insert(node);
 
-        if (node->m_LANG_captured_context.m_captured_variables.empty())
-        {
-            // Simple normal function
-            m_ircontext.apply_eval_result(
-                [&](BytecodeGenerateContext::EvalResult& result)
-                {
-                    const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                    if (target_storage.has_value())
-                    {
-                        auto& [need_box, target] = target_storage.value();
-                        woort_IRValue* const* const target_irvalue =
-                            std::get_if<woort_IRValue*>(&target);
+        m_ircontext.apply_eval_result(
+            [&](BytecodeGenerateContext::EvalResult& result)
+            {
+                result.deliver(m_ircontext, make_closure(*this, node), node->m_LANG_determined_type.value());
+            });
 
-                        if (target_irvalue == nullptr)
-                        {
-                            if (need_box.has_value())
-                            {
-                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                m_ircontext.c().boxdyn(
-                                    v, need_box.value(), m_ircontext.c().load_imm_closure(node));
-                                m_ircontext.c().store(
-                                    std::get<woort_IRStaticIndex>(target), v);
-                            }
-                            else
-                            {
-                                m_ircontext.c().store(
-                                    std::get<woort_IRStaticIndex>(target),
-                                    m_ircontext.c().load_imm_closure(node));
-                            }
-                        }
-                        else
-                        {
-                            m_ircontext.c().mov(
-                                *target_irvalue,
-                                m_ircontext.c().load_imm_closure(node));
-
-                            if (need_box.has_value())
-                                m_ircontext.c().boxdyn(
-                                    *target_irvalue,
-                                    need_box.value(),
-                                    *target_irvalue);
-                        }
-                    }
-                    else
-                        result.set_result_const_closure(
-                            m_ircontext, node);
-                }
-            );
-        }
-        else
-        {
-            // Need capture.
-            m_ircontext.apply_eval_result(
-                [&](BytecodeGenerateContext::EvalResult& result)
-                {
-                    for (auto& [capture_from_value, _useless] : node->m_LANG_captured_context.m_captured_variables)
-                    {
-                        (void)_useless;
-
-                        auto& storage = capture_from_value->m_IR_storage.value();
-
-                        wo_assert(storage.m_type == lang_ValueInstance::Storage::StorageType::STACKOFFSET);
-                        m_ircontext.c().pushchk(storage.m_stack_slot);
-                    }
-
-                    const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                    if (target_storage.has_value())
-                    {
-                        auto& [need_box, target] = target_storage.value();
-                        woort_IRValue* const* const target_irvalue =
-                            std::get_if<woort_IRValue*>(&target);
-
-                        if (target_irvalue == nullptr)
-                        {
-                            woort_IRValue* const v = m_ircontext.c().new_value();
-                            m_ircontext.c().mkclosure(
-                                v,
-                                (uint32_t)node->m_LANG_captured_context.m_captured_variables.size(),
-                                m_ircontext.c().imm_closure(node));
-
-                            if (need_box.has_value())
-                                m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                            m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                        }
-                        else
-                        {
-                            m_ircontext.c().mkclosure(
-                                *target_irvalue,
-                                (uint32_t)node->m_LANG_captured_context.m_captured_variables.size(),
-                                m_ircontext.c().imm_closure(node));
-
-                            if (need_box.has_value())
-                                m_ircontext.c().boxdyn(
-                                    *target_irvalue,
-                                    need_box.value(),
-                                    *target_irvalue);
-                        }
-                    }
-                    else
-                    {
-                        woort_IRValue* const v = m_ircontext.c().new_value();
-
-                        m_ircontext.c().mkclosure(
-                            v,
-                            (uint32_t)node->m_LANG_captured_context.m_captured_variables.size(),
-                            m_ircontext.c().imm_closure(node));
-
-                        result.set_result_stack_temp(
-                            m_ircontext, v, node->m_LANG_determined_type.value());
-                    }
-                }
-            );
-        }
         return OKAY;
     }
     WO_PASS_PROCESSER(AstValueTuple)
     {
         if (state == UNPROCESSED)
         {
-            auto rit_field_end = node->m_elements.rend();
-            for (auto rit_field = node->m_elements.rbegin();
-                rit_field != rit_field_end;
-                ++rit_field)
+            // The fields in the order written; the process stack runs the last pushed first.
+            for (auto rit_field = node->m_elements.rbegin(); rit_field != node->m_elements.rend(); ++rit_field)
             {
-                auto* field_value = *rit_field;
-
-                if (field_value->node_type == AstBase::AST_FAKE_VALUE_UNPACK)
-                {
-                    m_ircontext.do_eval_if_not_ignore(
-                        &BytecodeGenerateContext::eval_action_and_ignore);
-                }
-                else
-                {
-                    m_ircontext.do_eval_if_not_ignore(
-                        &BytecodeGenerateContext::eval_to_push);
-                }
-                WO_CONTINUE_PROCESS(field_value);
+                m_ircontext.do_eval_if_not_ignore(
+                    &BytecodeGenerateContext::begin_eval_readonly);
+                WO_CONTINUE_PROCESS(*rit_field);
             }
             return HOLD;
         }
         else if (state == HOLD)
         {
-            // Field has been pushed into stack.
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    woort_IRValue* make_result_target = nullptr;
+                    std::vector<const woort_IRv2Value*> elements;
+                    take_eval_values(m_ircontext, node->m_elements.size(), elements);
 
-                    std::optional<woort_IRStaticIndex> need_write_back_to_static =
-                        std::nullopt;
-
-                    const auto& asigned_target = result.get_assign_target(node->m_LANG_determined_type.value());
-
-                    std::optional<woort_BoxValueType> need_box;
-
-                    if (asigned_target.has_value())
-                    {
-                        const auto& [nb, target] = asigned_target.value();
-                        need_box = nb;
-
-                        woort_IRValue* const* const target_irvalue =
-                            std::get_if<woort_IRValue*>(&target);
-
-                        if (target_irvalue == nullptr)
-                        {
-                            need_write_back_to_static.emplace(
-                                std::get<woort_IRStaticIndex>(target));
-
-                            make_result_target = m_ircontext.c().new_value();
-                        }
-                        else
-                        {
-                            make_result_target = *target_irvalue;
-                        }
-                    }
-                    else
-                    {
-                        make_result_target = m_ircontext.c().new_value();
-                    }
-
-                    uint32_t elem_count = (uint32_t)node->m_elements.size();
-                    for (auto* elem_field : node->m_elements)
-                    {
-                        if (elem_field->node_type == AstBase::AST_FAKE_VALUE_UNPACK)
-                        {
-                            auto* unpacking_tuple_determined_type =
-                                elem_field->m_LANG_determined_type.value()->get_determined_type().value();
-
-                            wo_assert(unpacking_tuple_determined_type->m_base_type == lang_TypeInstance::DeterminedType::TUPLE);
-                            auto* tuple_info = unpacking_tuple_determined_type->m_external_type_description.m_tuple;
-                            uint16_t tuple_elem_count = (uint16_t)tuple_info->m_element_types.size();
-
-                            --elem_count;
-                            elem_count += tuple_elem_count;
-                        }
-                    }
-
-                    m_ircontext.c().mkstruct(make_result_target, elem_count);
-
-                    if (need_box.has_value())
-                        m_ircontext.c().boxdyn(make_result_target, need_box.value(), make_result_target);
-
-                    if (need_write_back_to_static.has_value())
-                    {
-                        m_ircontext.c().store(need_write_back_to_static.value(), make_result_target);
-                    }
-                    else if (!asigned_target.has_value())
-                    {
-                        result.set_result_stack_temp(
-                            m_ircontext,
-                            make_result_target,
-                            node->m_LANG_determined_type.value());
-                    }
+                    result.deliver(m_ircontext,
+                        m_ircontext.c().mkstruct(elements),
+                        node->m_LANG_determined_type.value());
                 });
         }
 
@@ -1945,83 +1671,31 @@ namespace wo
     {
         if (state == UNPROCESSED)
         {
-            auto rit_field_end = node->m_elements.rend();
-            for (auto rit_field = node->m_elements.rbegin();
-                rit_field != rit_field_end;
-                ++rit_field)
+            // Each key, then its value, in the order written; the process stack runs the last pushed first.
+            for (auto rit_field = node->m_elements.rbegin(); rit_field != node->m_elements.rend(); ++rit_field)
             {
-                auto* field_value = *rit_field;
+                m_ircontext.do_eval_if_not_ignore(
+                    &BytecodeGenerateContext::begin_eval_readonly);
+                WO_CONTINUE_PROCESS((*rit_field)->m_value);
 
                 m_ircontext.do_eval_if_not_ignore(
-                    &BytecodeGenerateContext::eval_to_push_box);
-
-                WO_CONTINUE_PROCESS(field_value->m_value);
-
-                m_ircontext.do_eval_if_not_ignore(
-                    &BytecodeGenerateContext::eval_to_push_box);
-
-                WO_CONTINUE_PROCESS(field_value->m_key);
+                    &BytecodeGenerateContext::begin_eval_readonly);
+                WO_CONTINUE_PROCESS((*rit_field)->m_key);
             }
             return HOLD;
         }
         else if (state == HOLD)
         {
-            // Field has been pushed into stack.
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    woort_IRValue* make_result_target = nullptr;
+                    // Keys and values, one after the other: the lowering boxes them.
+                    std::vector<const woort_IRv2Value*> items;
+                    take_eval_values(m_ircontext, node->m_elements.size() * 2, items);
 
-                    std::optional<woort_IRStaticIndex> need_write_back_to_static =
-                        std::nullopt;
-
-                    const auto& asigned_target =
-                        result.get_assign_target(node->m_LANG_determined_type.value());
-
-                    std::optional<woort_BoxValueType> need_box;
-
-                    if (asigned_target.has_value())
-                    {
-                        const auto& [nb, target] = asigned_target.value();
-                        need_box = nb;
-
-                        woort_IRValue* const* const target_irvalue =
-                            std::get_if<woort_IRValue*>(&target);
-
-                        if (target_irvalue == nullptr)
-                        {
-                            need_write_back_to_static.emplace(
-                                std::get<woort_IRStaticIndex>(target));
-
-                            make_result_target = m_ircontext.c().new_value();
-                        }
-                        else
-                        {
-                            make_result_target = *target_irvalue;
-                        }
-                    }
-                    else
-                    {
-                        make_result_target = m_ircontext.c().new_value();
-                    }
-
-                    const uint32_t elem_count = (uint32_t)node->m_elements.size();
-                    m_ircontext.c().mkmap(make_result_target, elem_count);
-
-                    if (need_box.has_value())
-                        m_ircontext.c().boxdyn(make_result_target, need_box.value(), make_result_target);
-
-                    if (need_write_back_to_static.has_value())
-                    {
-                        m_ircontext.c().store(need_write_back_to_static.value(), make_result_target);
-                    }
-                    else if (!asigned_target.has_value())
-                    {
-                        result.set_result_stack_temp(
-                            m_ircontext,
-                            make_result_target,
-                            node->m_LANG_determined_type.value());
-                    }
+                    result.deliver(m_ircontext,
+                        m_ircontext.c().mkmap(items),
+                        node->m_LANG_determined_type.value());
                 });
         }
         return WO_EXCEPT_ERROR(state, OKAY);
@@ -2030,77 +1704,27 @@ namespace wo
     {
         if (state == UNPROCESSED)
         {
-            auto rit_field_end = node->m_elements.rend();
-            for (auto rit_field = node->m_elements.rbegin();
-                rit_field != rit_field_end;
-                ++rit_field)
+            // The elements in the order written; the process stack runs the last pushed first.
+            for (auto rit_field = node->m_elements.rbegin(); rit_field != node->m_elements.rend(); ++rit_field)
             {
-                auto* field_value = *rit_field;
-
                 m_ircontext.do_eval_if_not_ignore(
-                    &BytecodeGenerateContext::eval_to_push_box);
-
-                WO_CONTINUE_PROCESS(field_value);
+                    &BytecodeGenerateContext::begin_eval_readonly);
+                WO_CONTINUE_PROCESS(*rit_field);
             }
             return HOLD;
         }
         else if (state == HOLD)
         {
-            // Field has been pushed into stack.
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    woort_IRValue* make_result_target = nullptr;
+                    // The lowering boxes the elements.
+                    std::vector<const woort_IRv2Value*> elements;
+                    take_eval_values(m_ircontext, node->m_elements.size(), elements);
 
-                    std::optional<woort_IRStaticIndex> need_write_back_to_static =
-                        std::nullopt;
-
-                    const auto& asigned_target = result.get_assign_target(node->m_LANG_determined_type.value());
-
-                    std::optional<woort_BoxValueType> need_box;
-
-                    if (asigned_target.has_value())
-                    {
-                        const auto& [nb, target] = asigned_target.value();
-                        need_box = nb;
-
-                        woort_IRValue* const* const target_irvalue =
-                            std::get_if<woort_IRValue*>(&target);
-
-                        if (target_irvalue == nullptr)
-                        {
-                            need_write_back_to_static.emplace(
-                                std::get<woort_IRStaticIndex>(target));
-
-                            make_result_target = m_ircontext.c().new_value();
-                        }
-                        else
-                        {
-                            make_result_target = *target_irvalue;
-                        }
-                    }
-                    else
-                    {
-                        make_result_target = m_ircontext.c().new_value();
-                    }
-
-                    const uint32_t elem_count = (uint32_t)node->m_elements.size();
-                    m_ircontext.c().mkvec(make_result_target, elem_count);
-
-                    if (need_box.has_value())
-                        m_ircontext.c().boxdyn(make_result_target, need_box.value(), make_result_target);
-
-                    if (need_write_back_to_static.has_value())
-                    {
-                        m_ircontext.c().store(need_write_back_to_static.value(), make_result_target);
-                    }
-                    else if (!asigned_target.has_value())
-                    {
-                        result.set_result_stack_temp(
-                            m_ircontext,
-                            make_result_target,
-                            node->m_LANG_determined_type.value());
-                    }
+                    result.deliver(m_ircontext,
+                        m_ircontext.c().mkvec(elements),
+                        node->m_LANG_determined_type.value());
                 });
         }
         return WO_EXCEPT_ERROR(state, OKAY);
@@ -2110,27 +1734,24 @@ namespace wo
         if (state == UNPROCESSED)
         {
             // Clear stale IR state from prior compilation (REPL re-compile).
-            node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.reset();
-            // NOTE: m_IR_unpack_all_counter_MUST_BE_CLEAR_FOR_REPL on AstFakeValueUnpack
-            //       arguments is always overwritten by this processor (line below at
-            //       emplace) before AstFakeValueUnpack reads it, so no reset needed here.
+            node->m_IR_invoking_function_near.reset();
 
             if (node->m_function->node_type == AstBase::AST_VALUE_VARIABLE)
             {
                 AstValueVariable* func_var = static_cast<AstValueVariable*>(node->m_function);
                 if (func_var->m_LANG_variable_instance.value()->m_determined_constant_or_function.has_value())
                 {
-                    // If no captured variables, we can call near.
-                    // But in REPL, skip near-call for functions emitted in a
-                    // prior eval — those must go through CALL via a FAR-CALL
-                    // closure that references the prior CodeEnv, rather than
-                    // being re-emitted in this CodeEnv via CALLNWO.
+                    // A function that captures nothing can be called directly.
+                    // But in REPL, skip the direct call for functions emitted in a
+                    // prior eval: those must go through a FAR-CALL closure that
+                    // references the prior CodeEnv, rather than being re-emitted in
+                    // this CodeEnv.
                     auto func_opt = func_var->m_LANG_variable_instance.value()->
                         m_determined_constant_or_function.value().value_try_function();
                     if (func_opt.has_value()
                         && (!m_repl_context.has_value()
                             || m_repl_context.value()->m_prior_function_bytecode.find(func_opt.value())
-                            == m_repl_context.value()->m_prior_function_bytecode.end()))
+                                == m_repl_context.value()->m_prior_function_bytecode.end()))
                     {
                         node->m_IR_invoking_function_near.emplace(func_opt.value());
                     }
@@ -2149,78 +1770,32 @@ namespace wo
                     WO_CONTINUE_PROCESS(node->m_function);
                 }
             }
-            bool has_invoking_function_near = node->m_IR_invoking_function_near.has_value();
-            if (has_invoking_function_near)
+
+            if (node->m_IR_invoking_function_near.has_value())
             {
-                auto* function = node->m_IR_invoking_function_near.value();
+                ast::AstValueFunction* const function = node->m_IR_invoking_function_near.value();
                 m_ircontext.m_being_used_function_instance.insert(function);
 
-                if (function->m_LANG_extern_information.has_value())
+                // A script function needs its IRv2 function before anything can call it.
+                if (!function->m_LANG_extern_information.has_value()
+                    && ir_function_of(function) == nullptr)
                 {
-                    auto* extern_information = function->m_LANG_extern_information.value();
-                    if (extern_information->m_IR_externed_function_MUST_BE_CLEAR_FOR_REPL.has_value())
-                    {
-                        auto* externed_function = extern_information->m_IR_externed_function_MUST_BE_CLEAR_FOR_REPL.value();
-                        if (config::ENABLE_SKIP_INVOKE_UNSAFE_CAST
-                            && rslib_extern_symbols::g_builtin_return_it_self == externed_function)
-                        {
-                            // TODO: RISK IN BOXED TYPE, WE NEED DO EXTRA CAST?
-
-                            // Optimized for rslib_std_return_itself.
-                            m_ircontext.eval_for_upper_as_type(node->m_LANG_determined_type.value());
-                            WO_CONTINUE_PROCESS(node->m_arguments.front());
-
-                            node->m_LANG_hold_state = AstValueFunctionCall::IR_HOLD_FOR_FAST_ITSELF;
-                            return HOLD;
-                        }
-                    }
+                    return FAILED;
                 }
             }
 
-            const size_t target_function_named_param_count =
-                node->m_function->m_LANG_determined_type.value()->get_determined_type().value()->
-                m_external_type_description.m_function->m_param_types.size();
-
-            size_t arg_index = 0;
-            for (auto* argument : node->m_arguments)
+            // Evaluation order: the callee, then the arguments from left to right.
+            // The process stack runs what was pushed last first.
+            for (auto rit_argument = node->m_arguments.rbegin(); rit_argument != node->m_arguments.rend(); ++rit_argument)
             {
-                // Functions arguments will be pushed into stack inversely.
-                // So here we eval them by origin order, stack pop will be in reverse order.
-
-                if (argument->node_type == AstBase::AST_FAKE_VALUE_UNPACK)
-                {
-                    if (node->m_LANG_has_runtime_full_unpackargs)
-                    {
-                        AstFakeValueUnpack* const ast_fake_value_unpack =
-                            static_cast<AstFakeValueUnpack*>(argument);
-
-                        wo_assert(ast_fake_value_unpack->m_LANG_unpack_method ==
-                            AstFakeValueUnpack::IR_unpack_method::UNPACK_FOR_FUNCTION_CALL);
-                        wo_assert(ast_fake_value_unpack->m_LANG_need_to_be_unpack_count.value().m_unpack_all);
-
-                        woort_IRValue* const v = m_ircontext.c().new_value();
-
-                        node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.emplace(v);
-                        ast_fake_value_unpack->m_IR_unpack_all_counter_MUST_BE_CLEAR_FOR_REPL.emplace(v);
-                    }
-                    m_ircontext.eval_action_and_ignore();
-                }
-                else if (arg_index < target_function_named_param_count)
-                    m_ircontext.eval_to_push();
-                else
-                    m_ircontext.eval_to_push_box();
-
-                ++arg_index;
-
-                WO_CONTINUE_PROCESS(argument);
+                // An argument is evaluated whatever the upper level wants: the call must see its value.
+                m_ircontext.begin_eval_readonly();
+                WO_CONTINUE_PROCESS(*rit_argument);
             }
 
-            wo_assert(node->m_LANG_has_runtime_full_unpackargs ==
-                node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.has_value());
-
-            if (!has_invoking_function_near)
+            if (!node->m_IR_invoking_function_near.has_value())
             {
-                // We need eval it.
+                // The callee is a value of its own.
                 m_ircontext.begin_eval_readonly();
                 WO_CONTINUE_PROCESS(node->m_function);
             }
@@ -2232,130 +1807,121 @@ namespace wo
         {
             switch (node->m_LANG_hold_state)
             {
-            case AstValueFunctionCall::IR_HOLD_FOR_FAST_ITSELF:
-                m_ircontext.cleanup_for_eval_upper();
-                break;
             case AstValueFunctionCall::IR_HOLD_FOR_NORMAL_CALL:
             {
-                uint32_t fact_argument_to_pop = (uint32_t)node->m_LANG_certenly_function_argument_count;
-                if (node->m_LANG_invoking_variadic_function)
+                IRCompiler& c = m_ircontext.c();
+
+                // The arguments, in order; each is the list of values it handed over.
+                const size_t argument_count = node->m_arguments.size();
+                std::vector<std::vector<const woort_IRv2Value*>> argument_values(argument_count);
+                for (size_t i = argument_count; i-- > 0; )
+                    argument_values[i] = m_ircontext.take_eval_results();
+
+                const woort_IRv2Value* callee = nullptr;
+                woort_IRv2Function* script_target = nullptr;
+                woort_IRv2Native* native_target = nullptr;
+
+                if (node->m_IR_invoking_function_near.has_value())
                 {
-                    // Need push extra argument counter.
-                    if (node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.has_value())
+                    ast::AstValueFunction* const function = node->m_IR_invoking_function_near.value();
+                    if (function->m_LANG_extern_information.has_value())
                     {
-                        woort_IRValue* const v =
-                            node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.value();
+                        const LangContext::ExternFunction extern_function =
+                            resolve_extern_function(function);
 
-                        if (fact_argument_to_pop != 0)
-                        {
-                            m_ircontext.c().addi(
-                                v,
-                                v,
-                                m_ircontext.c().load_imm_int((woort_Int)fact_argument_to_pop));
-                        }
-                        m_ircontext.c().pushchk(v);
-
-                        fact_argument_to_pop = 0;
+                        native_target = c.native(
+                            extern_function.m_function,
+                            convert_lang_type_to_irv2(node->m_LANG_determined_type.value()),
+                            extern_function.m_library_name,
+                            extern_function.m_symbol_name);
                     }
                     else
-                    {
-                        m_ircontext.c().pushchk(
-                            m_ircontext.c().load_imm_int((woort_Int)fact_argument_to_pop));
-                    }
-                    ++fact_argument_to_pop;
+                        script_target = ir_function_of(function);
                 }
-
-                auto emit_invoke_call = [&](woort_IRValue* dst) {
-                    if (node->m_IR_invoking_function_near.has_value())
-                    {
-                        AstValueFunction* invoking_function = node->m_IR_invoking_function_near.value();
-                        wo_assert(invoking_function->m_LANG_captured_context.m_captured_variables.empty());
-
-                        if (invoking_function->m_LANG_extern_information.has_value())
-                            m_ircontext.c().callnfp(
-                                m_ircontext.c().imm_function(invoking_function),
-                                fact_argument_to_pop,
-                                dst);
-                        else
-                            m_ircontext.c().callnwo(
-                                m_ircontext.c().imm_function(invoking_function),
-                                fact_argument_to_pop,
-                                dst);
-                    }
-                    else
-                    {
-                        auto* opnumbase = m_ircontext.get_eval_result();
-                        m_ircontext.c().call(opnumbase, fact_argument_to_pop, dst);
-                    }
-                    };
-
-                // Ok, invoke finished.
-                if (m_ircontext.is_eval_result_just_ignored())
+                else
                 {
-                    emit_invoke_call(nullptr);
-
-                    if (node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.has_value())
-                        m_ircontext.c().poprs(node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.value());
+                    // The callee was evaluated first: it is the furthest down.
+                    callee = m_ircontext.take_eval_result();
                 }
 
-                m_ircontext.apply_eval_result(
-                    [&](BytecodeGenerateContext::EvalResult& result)
+                auto emit_invoke_call = [&]() -> const woort_IRv2Value*
+                {
+                    auto* const signature = node->m_function->m_LANG_determined_type.value()
+                        ->get_determined_type().value()->m_external_type_description.m_function;
+                    const size_t named_param_count = signature->m_param_types.size();
+
+                    std::vector<const woort_IRv2Value*> args;
+
+                    // The count argument of a variadic callee is the number of its
+                    // other arguments. woort_IRv2_call() adds it for a script function
+                    // of this compile; otherwise it is passed here, unless a run-time
+                    // spread makes IRv2 compute it.
+                    const bool callee_is_script = script_target != nullptr;
+                    const bool callee_is_variadic = signature->m_is_variadic;
+                    const bool has_runtime_spread = node->m_LANG_has_runtime_full_unpackargs;
+
+                    if (!callee_is_script && callee_is_variadic && !has_runtime_spread)
                     {
-                        lang_TypeInstance* const type_instance = node->m_LANG_determined_type.value();
-                        const bool is_void = type_instance->is_based_on_void_in_IR();
+                        args.push_back(c.const_int(
+                            (woort_Int)node->m_LANG_certenly_function_argument_count));
+                    }
 
-                        const auto& target_storage = result.get_assign_target(type_instance);
+                    size_t position = 0;
+                    for (size_t i = 0; i < argument_count; ++i)
+                    {
+                        const bool is_unpack =
+                            node->m_arguments[i]->node_type == AstBase::AST_FAKE_VALUE_UNPACK;
 
-                        if (is_void)
+                        for (const woort_IRv2Value* const value : argument_values[i])
                         {
-                            emit_invoke_call(nullptr);
-                            if (node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.has_value())
-                                m_ircontext.c().poprs(node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.value());
-
-                            if (!target_storage.has_value())
-                                result.set_result_junk(m_ircontext);
-                        }
-                        else
-                        {
-                            if (target_storage.has_value())
+                            if (is_unpack)
                             {
-                                auto& [need_box, target] = target_storage.value();
-                                woort_IRValue* const* const target_irvalue =
-                                    std::get_if<woort_IRValue*>(&target);
-
-                                if (target_irvalue == nullptr)
-                                {
-                                    woort_IRValue* const v = m_ircontext.c().new_value();
-
-                                    emit_invoke_call(v);
-
-                                    if (need_box.has_value())
-                                        m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                    m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                }
-                                else
-                                {
-                                    emit_invoke_call(*target_irvalue);
-
-                                    if (need_box.has_value())
-                                        m_ircontext.c().boxdyn(*target_irvalue, need_box.value(), *target_irvalue);
-                                }
-                                if (node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.has_value())
-                                    m_ircontext.c().poprs(node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.value());
+                                // The unpack decided how each of its values is passed.
+                                args.push_back(value);
+                            }
+                            else if (position < named_param_count)
+                            {
+                                // A named parameter gets the value as its declared type.
+                                args.push_back(c.convert(
+                                    value,
+                                    convert_lang_type_to_irv2_slot(signature->m_param_types[position])));
                             }
                             else
                             {
-                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                emit_invoke_call(v);
-
-                                if (node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.has_value())
-                                    m_ircontext.c().poprs(node->m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL.value());
-
-                                result.set_result_stack_temp(m_ircontext, v, node->m_LANG_determined_type.value());
+                                // A variadic argument is a dynamic value.
+                                args.push_back(c.box(value));
                             }
+
+                            ++position;
                         }
-                    });
+                    }
+
+                    const woort_IRv2Type result_type =
+                        convert_lang_type_to_irv2(node->m_LANG_determined_type.value());
+
+                    const woort_IRv2Value* const returned =
+                        script_target != nullptr ? c.call(script_target, args)
+                        : native_target != nullptr ? c.call_native(native_target, args)
+                        : c.call_value(callee, result_type, args);
+
+                    // A call without result has nothing to hand over.
+                    return result_type == WOORT_IRv2_TYPE_VOID ? nullptr : returned;
+                };
+
+                if (m_ircontext.is_eval_result_just_ignored())
+                {
+                    // The call happens for its side effects only.
+                    emit_invoke_call();
+                    m_ircontext.failed_eval_result();
+                }
+                else
+                {
+                    m_ircontext.apply_eval_result(
+                        [&](BytecodeGenerateContext::EvalResult& result)
+                        {
+                            result.deliver(m_ircontext, emit_invoke_call(), node->m_LANG_determined_type.value());
+                        });
+                }
 
                 break;
             }
@@ -2385,114 +1951,21 @@ namespace wo
             return FAILED;
         }
 
-        auto& variable_storage = value_instance->m_IR_storage.value();
-
         m_ircontext.apply_eval_result(
             [&](BytecodeGenerateContext::EvalResult& result)
             {
                 lang_TypeInstance* const type_instance = node->m_LANG_determined_type.value();
-                const bool is_void = type_instance->is_based_on_void_in_IR();
 
-                const auto target_storage = result.get_assign_target(type_instance);
-                if (target_storage.has_value())
+                if (type_instance->is_based_on_void_in_IR())
                 {
-                    if (is_void)
-                        ; // Nothing to do, void value is junk.
-                    else
-                    {
-                        const auto& [need_box, target] = target_storage.value();
-
-                        woort_IRValue* const* const target_irvalue =
-                            std::get_if<woort_IRValue*>(&target);
-
-                        if (target_irvalue == nullptr)
-                        {
-                            // Assigned to static.
-                            if (variable_storage.m_type == lang_ValueInstance::Storage::GLOBAL)
-                            {
-                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                m_ircontext.c().load(v, variable_storage.m_static_index);
-
-                                if (variable_storage.m_is_pvalue_indirect)
-                                    m_ircontext.c().loadpvalue(v, v);
-
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                m_ircontext.c().store(
-                                    std::get<woort_IRStaticIndex>(target), v);
-                            }
-                            else
-                            {
-                                wo_assert(variable_storage.m_type == lang_ValueInstance::Storage::STACKOFFSET);
-
-                                woort_IRValue* v = variable_storage.m_stack_slot;
-
-                                if (need_box.has_value())
-                                {
-                                    v = m_ircontext.c().new_value();
-                                    m_ircontext.c().boxdyn(v, need_box.value(), variable_storage.m_stack_slot);
-                                }
-
-                                m_ircontext.c().store(
-                                    std::get<woort_IRStaticIndex>(target), v);
-                            }
-                        }
-                        else
-                        {
-                            if (variable_storage.m_type == lang_ValueInstance::Storage::GLOBAL)
-                            {
-                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                m_ircontext.c().load(v, variable_storage.m_static_index);
-
-                                if (variable_storage.m_is_pvalue_indirect)
-                                    m_ircontext.c().loadpvalue(v, v);
-
-                                m_ircontext.c().mov(*target_irvalue, v);
-                            }
-                            else
-                            {
-                                wo_assert(variable_storage.m_type == lang_ValueInstance::Storage::STACKOFFSET);
-                                m_ircontext.c().mov(*target_irvalue, variable_storage.m_stack_slot);
-                            }
-
-                            if (need_box.has_value())
-                                m_ircontext.c().boxdyn(*target_irvalue, need_box.value(), *target_irvalue);
-                        }
-                    }
+                    // Void value is junk.
+                    result.deliver(m_ircontext, nullptr, type_instance);
+                    return;
                 }
-                else if (!is_void)
-                {
-                    if (variable_storage.m_type == lang_ValueInstance::Storage::GLOBAL)
-                    {
-                        if (variable_storage.m_is_pvalue_indirect)
-                        {
-                            woort_IRValue* const ptr = m_ircontext.c().new_value();
-                            woort_IRValue* const v = m_ircontext.c().new_value();
-                            m_ircontext.c().load(ptr, variable_storage.m_static_index);
-                            m_ircontext.c().loadpvalue(v, ptr);
-                            result.set_result_stack_temp(
-                                m_ircontext, v, node->m_LANG_determined_type.value());
-                        }
-                        else
-                            result.set_result_static(
-                                m_ircontext,
-                                variable_storage.m_static_index,
-                                node->m_LANG_determined_type.value());
-                    }
-                    else
-                    {
-                        wo_assert(variable_storage.m_type == lang_ValueInstance::Storage::STACKOFFSET);
-                        result.set_result_stack_var(
-                            m_ircontext,
-                            variable_storage.m_stack_slot,
-                            node->m_LANG_determined_type.value());
-                    }
-                }
-                else
-                {
-                    result.set_result_junk(m_ircontext);
-                }
+
+                result.deliver(m_ircontext,
+                    m_ircontext.load_storage(value_instance->m_IR_storage.value(), type_instance),
+                    type_instance);
             });
 
         return OKAY;
@@ -2545,72 +2018,21 @@ namespace wo
                 m_ircontext.apply_eval_result(
                     [&](BytecodeGenerateContext::EvalResult& result)
                     {
-                        auto* opnum_to_check = m_ircontext.get_eval_result();
-                        // Runtime check here.
+                        const woort_IRv2Value* const opnum_to_check = m_ircontext.take_eval_result();
+                        const woort_IRv2Type target_type = convert_lang_type_to_irv2(
+                            node->m_check_type->m_LANG_determined_type.value());
 
-                        auto* target_type_instance =
-                            node->m_check_type->m_LANG_determined_type.value();
-                        auto* target_determined_type_instance =
-                            target_type_instance->get_determined_type().value();
-
-                        const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                        if (target_storage.has_value())
+                        if (result.m_boxed)
                         {
-                            auto& [need_box, target] = target_storage.value();
-                            woort_IRValue* const* const target_irvalue =
-                                std::get_if<woort_IRValue*>(&target);
-
-                            if (target_irvalue == nullptr)
-                            {
-                                if (need_box.has_value())
-                                {
-                                    m_ircontext.c().assertdyn(
-                                        opnum_to_check,
-                                        convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                            target_determined_type_instance->m_base_type));
-                                    m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), opnum_to_check);
-                                }
-                                else
-                                {
-                                    woort_IRValue* const v = m_ircontext.c().new_value();
-                                    m_ircontext.c().unboxdyn(
-                                        v,
-                                        convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                            target_determined_type_instance->m_base_type),
-                                        opnum_to_check);
-                                    m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                }
-                            }
-                            else
-                            {
-                                if (need_box)
-                                {
-                                    m_ircontext.c().assertdyn(
-                                        opnum_to_check,
-                                        convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                            target_determined_type_instance->m_base_type));
-                                    m_ircontext.c().mov(*target_irvalue, opnum_to_check);
-                                }
-                                else
-                                {
-                                    m_ircontext.c().unboxdyn(
-                                        *target_irvalue,
-                                        convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                            target_determined_type_instance->m_base_type),
-                                        opnum_to_check);
-                                }
-                            }
+                            // The dynamic value is what is wanted: only its type has to be made sure of.
+                            m_ircontext.c().assert_type(opnum_to_check, target_type);
+                            result.deliver(m_ircontext, opnum_to_check, node->m_LANG_determined_type.value());
                         }
                         else
                         {
-                            woort_IRValue* const v = m_ircontext.c().new_value();
-                            m_ircontext.c().unboxdyn(
-                                v,
-                                convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                    target_determined_type_instance->m_base_type),
-                                opnum_to_check);
-
-                            result.set_result_stack_temp(m_ircontext, v, node->m_LANG_determined_type.value());
+                            result.deliver(m_ircontext,
+                                m_ircontext.c().unbox(opnum_to_check, target_type),
+                                node->m_LANG_determined_type.value());
                         }
                     });
             }
@@ -2639,58 +2061,13 @@ namespace wo
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    auto* opnum_to_check = m_ircontext.get_eval_result();
+                    const woort_IRv2Value* const opnum_to_check = m_ircontext.take_eval_result();
 
-                    auto* target_type_instance =
-                        node->m_check_type->m_LANG_determined_type.value();
-                    auto* target_determined_type_instance =
-                        target_type_instance->get_determined_type().value();
-
-                    const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                    if (target_storage.has_value())
-                    {
-                        auto& [need_box, target] = target_storage.value();
-                        woort_IRValue* const* const target_irvalue =
-                            std::get_if<woort_IRValue*>(&target);
-
-                        if (target_irvalue == nullptr)
-                        {
-                            woort_IRValue* const v = m_ircontext.c().new_value();
-                            m_ircontext.c().checkdyn(
-                                v,
-                                convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                    target_determined_type_instance->m_base_type),
-                                opnum_to_check);
-
-                            if (need_box.has_value())
-                                m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                            m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                        }
-                        else
-                        {
-                            m_ircontext.c().checkdyn(
-                                *target_irvalue,
-                                convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                    target_determined_type_instance->m_base_type),
-                                opnum_to_check);
-
-                            if (need_box)
-                                m_ircontext.c().boxdyn(
-                                    *target_irvalue, need_box.value(), *target_irvalue);
-                        }
-                    }
-                    else
-                    {
-                        woort_IRValue* const v = m_ircontext.c().new_value();
-                        m_ircontext.c().checkdyn(
-                            v,
-                            convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                target_determined_type_instance->m_base_type),
-                            opnum_to_check);
-
-                        result.set_result_stack_temp(m_ircontext, v, node->m_LANG_determined_type.value());
-                    }
+                    result.deliver(m_ircontext,
+                        m_ircontext.c().check(
+                            opnum_to_check,
+                            convert_lang_type_to_irv2(node->m_check_type->m_LANG_determined_type.value())),
+                        node->m_LANG_determined_type.value());
                 });
         }
         return WO_EXCEPT_ERROR(state, OKAY);
@@ -2741,8 +2118,8 @@ namespace wo
                     if (target_determined_type_instance->m_base_type
                         != lang_TypeInstance::DeterminedType::DYNAMIC)
                     {
-                        // Woolang 1.15: This is special handling for type exemptions; although these types are 
-                        // different at the language level, they are identical at the WooRT underlying layer, 
+                        // Woolang 1.15: This is special handling for type exemptions; although these types are
+                        // different at the language level, they are identical at the WooRT underlying layer,
                         // so no conversion is needed.
                         if (
                             // INT <- HANDLE/BOOL
@@ -2809,494 +2186,24 @@ namespace wo
                             auto* target_determined_type_instance =
                                 target_type_instance->get_determined_type().value();
 
-                            auto* src_type_instance =
-                                node->m_cast_value->m_LANG_determined_type.value();
-                            auto* src_determined_type_instance =
-                                src_type_instance->get_determined_type().value();
-
-                            const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-
-                            // The case where the target type is dynamic has already been handled by eval_for_upper_box; 
+                            // The case where the target type is dynamic has already been handled by eval_for_upper_box;
                             // it is impossible for this situation to occur here.
                             wo_assert(target_determined_type_instance->m_base_type != lang_TypeInstance::DeterminedType::DYNAMIC);
 
                             // VOID expr needed, skip and give junk value.
                             if (target_determined_type_instance->m_base_type == lang_TypeInstance::DeterminedType::VOID)
                             {
-                                if (target_storage.has_value())
-                                {
-                                    // NO NEED TO DO ANYTHING.
-                                    // VOID VALUE IS PURE JUNK VALUE.
-                                }
-                                else
-                                {
-                                    // Return a junk value.
-                                    result.set_result_junk(m_ircontext);
-                                }
+                                // VOID VALUE IS PURE JUNK VALUE.
+                                result.deliver(m_ircontext, nullptr, node->m_LANG_determined_type.value());
                                 return;
                             }
 
                             // Need runtime cast.
-                            auto* opnum_to_cast = m_ircontext.get_eval_result();
+                            const woort_IRv2Value* const opnum_to_cast = m_ircontext.take_eval_result();
 
-                            if (src_determined_type_instance->m_base_type == lang_TypeInstance::DeterminedType::DYNAMIC)
-                            {
-                                const auto target_woort_type =
-                                    convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                        target_determined_type_instance->m_base_type);
-
-                                // Here, converting from the dynamic type to a specified type uses `castdyn`.
-                                if (target_storage.has_value())
-                                {
-                                    auto& [need_box, target] = target_storage.value();
-                                    woort_IRValue* const* const target_irvalue =
-                                        std::get_if<woort_IRValue*>(&target);
-
-                                    if (target_irvalue == nullptr)
-                                    {
-                                        woort_IRValue* const v = m_ircontext.c().new_value();
-                                        m_ircontext.c().castdyn(
-                                            v,
-                                            opnum_to_cast,
-                                            target_woort_type);
-
-                                        if (need_box.has_value())
-                                            m_ircontext.c().boxdyn(
-                                                v, need_box.value(), v);
-
-                                        m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                    }
-                                    else
-                                    {
-                                        m_ircontext.c().castdyn(
-                                            *target_irvalue,
-                                            opnum_to_cast,
-                                            target_woort_type);
-
-                                        if (need_box)
-                                            m_ircontext.c().boxdyn(
-                                                *target_irvalue, need_box.value(), *target_irvalue);
-                                    }
-                                }
-                                else
-                                {
-                                    woort_IRValue* const v = m_ircontext.c().new_value();
-                                    m_ircontext.c().castdyn(
-                                        v,
-                                        opnum_to_cast,
-                                        target_woort_type);
-                                    result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                }
-                            }
-                            else
-                            {
-                                switch (target_determined_type_instance->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                case lang_TypeInstance::DeterminedType::HANDLE:
-                                    /////////////////////////////////////////////////////////////////////////
-                                    switch (src_determined_type_instance->m_base_type)
-                                    {
-                                    case lang_TypeInstance::DeterminedType::REAL:
-                                        if (target_storage.has_value())
-                                        {
-                                            auto& [need_box, target] = target_storage.value();
-                                            woort_IRValue* const* const target_irvalue =
-                                                std::get_if<woort_IRValue*>(&target);
-
-                                            if (target_irvalue == nullptr)
-                                            {
-                                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                                m_ircontext.c().rtoi(v, opnum_to_cast);
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                            }
-                                            else
-                                            {
-                                                m_ircontext.c().rtoi(*target_irvalue, opnum_to_cast);
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(
-                                                        *target_irvalue,
-                                                        need_box.value(),
-                                                        *target_irvalue);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            woort_IRValue* const v = m_ircontext.c().new_value();
-                                            m_ircontext.c().rtoi(
-                                                v,
-                                                opnum_to_cast);
-                                            result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                        }
-                                        break;
-                                    case lang_TypeInstance::DeterminedType::STRING:
-                                        if (target_storage.has_value())
-                                        {
-                                            auto& [need_box, target] = target_storage.value();
-                                            woort_IRValue* const* const target_irvalue =
-                                                std::get_if<woort_IRValue*>(&target);
-
-                                            if (target_irvalue == nullptr)
-                                            {
-                                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                                m_ircontext.c().caststo(v, opnum_to_cast, WOORT_BOX_VALUE_TYPE_INT);
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                            }
-                                            else
-                                            {
-                                                m_ircontext.c().caststo(
-                                                    *target_irvalue, opnum_to_cast, WOORT_BOX_VALUE_TYPE_INT);
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(
-                                                        *target_irvalue, need_box.value(), *target_irvalue);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            woort_IRValue* const v = m_ircontext.c().new_value();
-                                            m_ircontext.c().caststo(
-                                                v,
-                                                opnum_to_cast,
-                                                WOORT_BOX_VALUE_TYPE_INT);
-                                            result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                        }
-                                        break;
-                                    default:
-                                        wo_error("Unexpected type.");
-                                    }
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    /////////////////////////////////////////////////////////////////////////
-                                    switch (src_determined_type_instance->m_base_type)
-                                    {
-                                    case lang_TypeInstance::DeterminedType::INTEGER:
-                                    case lang_TypeInstance::DeterminedType::BOOLEAN:
-                                        if (target_storage.has_value())
-                                        {
-                                            auto& [need_box, target] = target_storage.value();
-                                            woort_IRValue* const* const target_irvalue =
-                                                std::get_if<woort_IRValue*>(&target);
-
-                                            if (target_irvalue == nullptr)
-                                            {
-                                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                                m_ircontext.c().itor(v, opnum_to_cast);
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                            }
-                                            else
-                                            {
-                                                m_ircontext.c().itor(*target_irvalue, opnum_to_cast);
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(
-                                                        *target_irvalue, need_box.value(), *target_irvalue);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            woort_IRValue* const v = m_ircontext.c().new_value();
-                                            m_ircontext.c().itor(
-                                                v,
-                                                opnum_to_cast);
-                                            result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                        }
-                                        break;
-                                    case lang_TypeInstance::DeterminedType::STRING:
-                                        if (target_storage.has_value())
-                                        {
-                                            auto& [need_box, target] = target_storage.value();
-                                            woort_IRValue* const* const target_irvalue =
-                                                std::get_if<woort_IRValue*>(&target);
-
-                                            if (target_irvalue == nullptr)
-                                            {
-                                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                                m_ircontext.c().caststo(v, opnum_to_cast, WOORT_BOX_VALUE_TYPE_REAL);
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                            }
-                                            else
-                                            {
-                                                m_ircontext.c().caststo(
-                                                    *target_irvalue, opnum_to_cast, WOORT_BOX_VALUE_TYPE_REAL);
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(
-                                                        *target_irvalue, need_box.value(), *target_irvalue);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            woort_IRValue* const v = m_ircontext.c().new_value();
-                                            m_ircontext.c().caststo(
-                                                v,
-                                                opnum_to_cast,
-                                                WOORT_BOX_VALUE_TYPE_REAL);
-                                            result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                        }
-                                        break;
-                                    default:
-                                        wo_error("Unexpected type.");
-                                    }
-                                    break;
-                                case lang_TypeInstance::DeterminedType::BOOLEAN:
-                                    /////////////////////////////////////////////////////////////////////////
-                                    switch (src_determined_type_instance->m_base_type)
-                                    {
-                                    case lang_TypeInstance::DeterminedType::INTEGER:
-                                        if (target_storage.has_value())
-                                        {
-                                            auto& [need_box, target] = target_storage.value();
-                                            woort_IRValue* const* const target_irvalue =
-                                                std::get_if<woort_IRValue*>(&target);
-
-                                            if (target_irvalue == nullptr)
-                                            {
-                                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                                m_ircontext.c().nei(v, opnum_to_cast, m_ircontext.c().load_imm_int(0));
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                            }
-                                            else
-                                            {
-                                                m_ircontext.c().nei(
-                                                    *target_irvalue, opnum_to_cast, m_ircontext.c().load_imm_int(0));
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(
-                                                        *target_irvalue, need_box.value(), *target_irvalue);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            woort_IRValue* const v = m_ircontext.c().new_value();
-                                            m_ircontext.c().nei(
-                                                v,
-                                                opnum_to_cast,
-                                                m_ircontext.c().load_imm_int(0));
-                                            result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                        }
-                                        break;
-                                    case lang_TypeInstance::DeterminedType::REAL:
-                                        if (target_storage.has_value())
-                                        {
-                                            auto& [need_box, target] = target_storage.value();
-                                            woort_IRValue* const* const target_irvalue =
-                                                std::get_if<woort_IRValue*>(&target);
-
-                                            if (target_irvalue == nullptr)
-                                            {
-                                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                                m_ircontext.c().nei(v, opnum_to_cast, m_ircontext.c().load_imm_real(0.));
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                            }
-                                            else
-                                            {
-                                                m_ircontext.c().ner(
-                                                    *target_irvalue, opnum_to_cast, m_ircontext.c().load_imm_real(0.));
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(
-                                                        *target_irvalue, WOORT_BOX_VALUE_TYPE_BOOL, *target_irvalue);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            woort_IRValue* const v = m_ircontext.c().new_value();
-                                            m_ircontext.c().nei(
-                                                v,
-                                                opnum_to_cast,
-                                                m_ircontext.c().load_imm_real(0.));
-                                            result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                        }
-                                        break;
-                                    case lang_TypeInstance::DeterminedType::STRING:
-                                        if (target_storage.has_value())
-                                        {
-                                            auto& [need_box, target] = target_storage.value();
-                                            woort_IRValue* const* const target_irvalue =
-                                                std::get_if<woort_IRValue*>(&target);
-
-                                            if (target_irvalue == nullptr)
-                                            {
-                                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                                m_ircontext.c().caststo(v, opnum_to_cast, WOORT_BOX_VALUE_TYPE_BOOL);
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                            }
-                                            else
-                                            {
-                                                m_ircontext.c().caststo(
-                                                    *target_irvalue, opnum_to_cast, WOORT_BOX_VALUE_TYPE_BOOL);
-
-                                                if (need_box)
-                                                    m_ircontext.c().boxdyn(
-                                                        *target_irvalue, need_box.value(), *target_irvalue);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            woort_IRValue* const v = m_ircontext.c().new_value();
-                                            m_ircontext.c().caststo(
-                                                v,
-                                                opnum_to_cast,
-                                                WOORT_BOX_VALUE_TYPE_BOOL);
-                                            result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                        }
-                                        break;
-                                    default:
-                                        wo_error("Unexpected type.");
-                                    }
-                                    break;
-                                case lang_TypeInstance::DeterminedType::STRING:
-                                    switch (src_determined_type_instance->m_base_type)
-                                    {
-                                    case lang_TypeInstance::DeterminedType::HANDLE:
-                                    case lang_TypeInstance::DeterminedType::INTEGER:
-                                        if (target_storage.has_value())
-                                        {
-                                            auto& [need_box, target] = target_storage.value();
-                                            woort_IRValue* const* const target_irvalue =
-                                                std::get_if<woort_IRValue*>(&target);
-
-                                            if (target_irvalue == nullptr)
-                                            {
-                                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                                m_ircontext.c().itos(v, opnum_to_cast);
-
-                                                if (need_box.has_value())
-                                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                            }
-                                            else
-                                            {
-                                                m_ircontext.c().itos(*target_irvalue, opnum_to_cast);
-
-                                                if (need_box.has_value())
-                                                    m_ircontext.c().boxdyn(
-                                                        *target_irvalue, need_box.value(), *target_irvalue);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            woort_IRValue* const v = m_ircontext.c().new_value();
-                                            m_ircontext.c().itos(
-                                                v,
-                                                opnum_to_cast);
-                                            result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                        }
-                                        break;
-                                    case lang_TypeInstance::DeterminedType::REAL:
-                                        if (target_storage.has_value())
-                                        {
-                                            auto& [need_box, target] = target_storage.value();
-                                            woort_IRValue* const* const target_irvalue =
-                                                std::get_if<woort_IRValue*>(&target);
-
-                                            if (target_irvalue == nullptr)
-                                            {
-                                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                                m_ircontext.c().rtos(v, opnum_to_cast);
-
-                                                if (need_box.has_value())
-                                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                            }
-                                            else
-                                            {
-                                                m_ircontext.c().rtos(*target_irvalue, opnum_to_cast);
-
-                                                if (need_box.has_value())
-                                                    m_ircontext.c().boxdyn(
-                                                        *target_irvalue, need_box.value(), *target_irvalue);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            woort_IRValue* const v = m_ircontext.c().new_value();
-                                            m_ircontext.c().rtos(
-                                                v,
-                                                opnum_to_cast);
-                                            result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                        }
-                                        break;
-                                    default:
-                                        if (target_storage.has_value())
-                                        {
-                                            auto& [need_box, target] = target_storage.value();
-                                            woort_IRValue* const* const target_irvalue =
-                                                std::get_if<woort_IRValue*>(&target);
-
-                                            if (target_irvalue == nullptr)
-                                            {
-                                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                                m_ircontext.c().castsfrom(
-                                                    v,
-                                                    opnum_to_cast,
-                                                    convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                                        src_determined_type_instance->m_base_type));
-
-                                                if (need_box.has_value())
-                                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                            }
-                                            else
-                                            {
-                                                m_ircontext.c().castsfrom(
-                                                    *target_irvalue,
-                                                    opnum_to_cast,
-                                                    convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                                        src_determined_type_instance->m_base_type));
-
-                                                if (need_box.has_value())
-                                                    m_ircontext.c().boxdyn(
-                                                        *target_irvalue, need_box.value(), *target_irvalue);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            woort_IRValue* const v = m_ircontext.c().new_value();
-                                            m_ircontext.c().castsfrom(
-                                                v,
-                                                opnum_to_cast,
-                                                convert_lang_base_type_to_woort_type_exclude_compile_type(
-                                                    src_determined_type_instance->m_base_type));
-                                            result.set_result_stack_temp(m_ircontext, v, target_type_instance);
-                                        }
-                                    }
-                                    break;
-                                default:
-                                    wo_error("Unexpected type.");
-                                }
-                            }
+                            result.deliver(m_ircontext,
+                                m_ircontext.c().cast(opnum_to_cast, convert_lang_type_to_irv2(target_type_instance)),
+                                target_type_instance);
                         });
                 }
                 else
@@ -3318,64 +2225,14 @@ namespace wo
         }
         else if (state == HOLD)
         {
+            // VOID VALUE IS PURE JUNK VALUE.
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-
-                    if (target_storage.has_value())
-                    {
-                        // NO NEED TO DO ANYTHING.
-                        // VOID VALUE IS PURE JUNK VALUE.
-                    }
-                    else
-                    {
-                        // Return a junk value.
-                        result.set_result_junk(m_ircontext);
-                    }
+                    result.deliver(m_ircontext, nullptr, node->m_LANG_determined_type.value());
                 });
         }
         return WO_EXCEPT_ERROR(state, OKAY);
-    }
-
-    void check_and_generate_check_ir_for_divi_and_modi(
-        BytecodeGenerateContext& bgc,
-        const std::optional<ast::AstValueBase*>& left,
-        ast::AstValueBase* right,
-        const woort_IRValue* left_opnum,
-        const woort_IRValue* right_opnum)
-    {
-        if (!config::ENABLE_RUNTIME_CHECKING_INTEGER_DIVISION)
-            // Skip runtime check if disabled.
-            return;
-
-        if (right->m_evaled_const_value.has_value())
-        {
-            int64_t right_value = right->m_evaled_const_value.value().value_integer();
-            wo_assert(right_value != 0);
-            wo_assert(!left.has_value() || !left.value()->m_evaled_const_value.has_value());
-
-            if (right_value == -1)
-                // Need check l
-                bgc.c().chkdivil(left_opnum);
-
-            // Otherwise, no need to check.
-        }
-        else if (left.has_value() && left.value()->m_evaled_const_value.has_value())
-        {
-            int64_t left_value = left.value()->m_evaled_const_value.value().value_integer();
-            if (left_value == INT64_MIN)
-                // Need check r
-                bgc.c().chkdivir(right_opnum);
-            else
-                // Need check rz
-                bgc.c().chkdivir(right_opnum);
-        }
-        else
-        {
-            // Left & right both not constant.
-            bgc.c().chkdivilr(left_opnum, right_opnum);
-        }
     }
 
     WO_PASS_PROCESSER(AstFakeValueUnpack)
@@ -3390,8 +2247,8 @@ namespace wo
                 return FAILED;
             }
 
-            m_ircontext.do_eval_if_not_ignore(
-                &BytecodeGenerateContext::begin_eval_readonly);
+            // The value is evaluated whatever the upper level wants: the consumer needs it.
+            m_ircontext.begin_eval_readonly();
 
             WO_CONTINUE_PROCESS(node->m_unpack_value);
             return HOLD;
@@ -3399,112 +2256,98 @@ namespace wo
         else if (state == HOLD)
         {
             m_ircontext.apply_eval_result(
-                [&](BytecodeGenerateContext::EvalResult&)
+                [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    auto* unpacking_opnum = m_ircontext.get_eval_result();
+                    IRCompiler& c = m_ircontext.c();
+                    const woort_IRv2Value* const unpacking_opnum = m_ircontext.take_eval_result();
 
-                    auto* const unpacking_tuple_determined_type =
+                    auto* const unpacking_type =
                         node->m_LANG_determined_type.value()->get_determined_type().value();
+
+                    std::vector<const woort_IRv2Value*> values;
 
                     if (node->m_LANG_unpack_method == AstFakeValueUnpack::UNPACK_FOR_TUPLE)
                     {
-                        wo_assert(unpacking_tuple_determined_type->m_base_type == lang_TypeInstance::DeterminedType::TUPLE);
-                        auto* tuple_info = unpacking_tuple_determined_type->m_external_type_description.m_tuple;
-                        const uint32_t tuple_elem_count = (uint32_t)tuple_info->m_element_types.size();
+                        // The fields are elements of the tuple literal being built.
+                        wo_assert(unpacking_type->m_base_type == lang_TypeInstance::DeterminedType::TUPLE);
 
-                        for (uint32_t i = 0; i < tuple_elem_count; ++i)
-                            m_ircontext.c().pushidstruct(unpacking_opnum, i);
+                        std::vector<woort_IRv2Type> field_types;
+                        for (auto* elem_type : unpacking_type->m_external_type_description.m_tuple->m_element_types)
+                            field_types.push_back(convert_lang_type_to_irv2_slot(elem_type));
+
+                        values.push_back(c.spread_struct(unpacking_opnum, field_types));
                     }
                     else
                     {
                         const auto& unpack_requirement = node->m_LANG_need_to_be_unpack_count.value();
-                        if (unpacking_tuple_determined_type->m_base_type == lang_TypeInstance::DeterminedType::TUPLE)
+                        const uint32_t required_count = (uint32_t)unpack_requirement.m_require_unpack_count;
+
+                        if (unpacking_type->m_base_type == lang_TypeInstance::DeterminedType::TUPLE)
                         {
-                            auto* tuple_info = unpacking_tuple_determined_type->m_external_type_description.m_tuple;
+                            auto* tuple_info = unpacking_type->m_external_type_description.m_tuple;
                             const uint32_t tuple_elem_count = (uint32_t)tuple_info->m_element_types.size();
 
                             if (unpack_requirement.m_unpack_all)
                             {
-                                for (uint32_t i = tuple_elem_count; i > 0; --i)
+                                // Variadic callee: the fields up to the remaining named
+                                // parameters fill them, the others are the variadic
+                                // arguments, which are dynamic values.
+                                for (uint32_t i = 0; i < tuple_elem_count; ++i)
                                 {
-                                    woort_BoxValueType box_type;
+                                    lang_TypeInstance* const field_type = tuple_info->m_element_types[i];
 
-                                    if (i - 1 < unpack_requirement.m_require_unpack_count
-                                        || !tuple_info->m_element_types[i - 1]->is_need_to_box_in_IR(&box_type))
-                                        m_ircontext.c().pushidstruct(unpacking_opnum, i - 1);
-                                    else
-                                    {
-                                        switch (box_type)
-                                        {
-                                        case WOORT_BOX_VALUE_TYPE_INT:
-                                            m_ircontext.c().pushidstboxi(unpacking_opnum, i - 1);
-                                            break;
-                                        case WOORT_BOX_VALUE_TYPE_REAL:
-                                            m_ircontext.c().pushidstboxr(unpacking_opnum, i - 1);
-                                            break;
-                                        case WOORT_BOX_VALUE_TYPE_BOOL:
-                                            m_ircontext.c().pushidstboxb(unpacking_opnum, i - 1);
-                                            break;
-                                        default:
-                                            /* Unexpected */
-                                            wo_error("Unknown box_type.");
-                                        }
-                                    }
+                                    const woort_IRv2Value* field = c.get(
+                                        convert_lang_type_to_irv2_slot(field_type),
+                                        unpacking_opnum,
+                                        c.const_int(i));
+
+                                    if (i >= required_count)
+                                        field = c.box(field);
+
+                                    values.push_back(field);
                                 }
                             }
                             else
                             {
-                                // If require to unpack 0 argument, just skip & ignore.
-                                if (unpack_requirement.m_require_unpack_count != 0)
+                                // The whole tuple: what follows it is the rest of the arguments.
+                                std::vector<woort_IRv2Type> field_types;
+                                for (auto* field_type : tuple_info->m_element_types)
                                 {
-                                    for (uint32_t i = (uint32_t)unpack_requirement.m_require_unpack_count; i > 0; --i)
-                                        m_ircontext.c().pushidstruct(unpacking_opnum, i - 1);
+                                    field_types.push_back(convert_lang_type_to_irv2_slot(field_type));
                                 }
+
+                                values.push_back(c.spread_struct(unpacking_opnum, field_types));
                             }
                         }
                         else
                         {
                             wo_assert(unpack_requirement.m_require_unpack_count <= UINT8_MAX);
 
-                            woort_BoxValueType _useless_type;
-                            const bool elem_need_unbox = unpacking_tuple_determined_type
+                            // Elements of a vector are boxes: one of a primitive type
+                            // has to be unboxed to be passed as such.
+                            lang_TypeInstance* const element_type = unpacking_type
                                 ->m_external_type_description.m_array_or_vector
-                                ->m_element_type
-                                ->is_need_to_box_in_IR(&_useless_type);
+                                ->m_element_type;
 
+                            woort_BoxValueType _useless_type;
+                            const bool element_needs_unboxing =
+                                element_type->is_need_to_box_in_IR(&_useless_type);
                             (void)_useless_type;
 
                             if (unpack_requirement.m_unpack_all)
                             {
-                                woort_IRValue* const v = node->m_IR_unpack_all_counter_MUST_BE_CLEAR_FOR_REPL.value();
-                                if (elem_need_unbox)
-                                    m_ircontext.c().unpackvecall(
-                                        v,
-                                        (uint8_t)unpack_requirement.m_require_unpack_count,
-                                        unpacking_opnum);
-                                else
-                                    m_ircontext.c().unpackvecxall(
-                                        v,
-                                        (uint8_t)unpack_requirement.m_require_unpack_count,
-                                        unpacking_opnum);
+                                // All the elements: the rest is only known at run time.
+                                values.push_back(c.spread_rest(unpacking_opnum, required_count));
                             }
-                            else
+                            else if (required_count != 0)
                             {
-                                // If require to unpack 0 argument, just skip & ignore.
-                                if (unpack_requirement.m_require_unpack_count != 0)
-                                {
-                                    if (elem_need_unbox)
-                                        m_ircontext.c().unpackvec(
-                                            (uint8_t)unpack_requirement.m_require_unpack_count,
-                                            unpacking_opnum);
-                                    else
-                                        m_ircontext.c().unpackvecx(
-                                            (uint8_t)unpack_requirement.m_require_unpack_count,
-                                            unpacking_opnum);
-                                }
+                                values.push_back(c.spread(
+                                    unpacking_opnum, required_count, !element_needs_unboxing));
                             }
                         }
                     }
+
+                    result.deliver_values(m_ircontext, std::move(values));
                 });
         }
         return WO_EXCEPT_ERROR(state, OKAY);
@@ -3514,7 +2357,7 @@ namespace wo
         if (state == UNPROCESSED)
         {
             // Clear stale IR state from prior compilation (REPL re-compile).
-            node->m_IR_value_to_store_shortcut_result_MUST_BE_CLEAR_FOR_REPL.reset();
+            node->m_IR_shortcut_variable_MUST_BE_CLEAR_FOR_REPL.reset();
 
             if (node->m_LANG_overload_call.has_value())
             {
@@ -3526,11 +2369,21 @@ namespace wo
             else if (node->m_operator == AstValueBinaryOperator::LOGICAL_AND
                 || node->m_operator == AstValueBinaryOperator::LOGICAL_OR)
             {
-                // Need short cut, 
-                woort_IRValue* const v = m_ircontext.c().new_value();
-                node->m_IR_value_to_store_shortcut_result_MUST_BE_CLEAR_FOR_REPL.emplace(v);
+                // Need short cut: both operands write the same variable.
+                if (!m_ircontext.is_eval_result_just_ignored())
+                {
+                    node->m_IR_shortcut_variable_MUST_BE_CLEAR_FOR_REPL.emplace(
+                        m_ircontext.c().variable(WOORT_IRv2_TYPE_BOOL, nullptr));
 
-                m_ircontext.eval_to_assign(v, std::nullopt);
+                    m_ircontext.eval_to_assign(
+                        lang_ValueInstance::Storage(node->m_IR_shortcut_variable_MUST_BE_CLEAR_FOR_REPL.value()),
+                        m_origin_types.m_bool.m_type_instance,
+                        std::nullopt);
+                }
+                else
+                {
+                    m_ircontext.begin_eval_readonly();
+                }
 
                 WO_CONTINUE_PROCESS(node->m_left);
 
@@ -3556,7 +2409,20 @@ namespace wo
             {
             case AstValueBinaryOperator::IR_HOLD_FOR_LAND_LOR_LEFT_SHORT_CUT:
             {
-                const woort_IRValue* const left_result = m_ircontext.get_eval_result();
+                // The left operand's assignment: the variable holds the value
+                // now. Without a variable (nobody reads the result) the value
+                // itself is what was handed over.
+                const woort_IRv2Value* left_result;
+
+                if (node->m_IR_shortcut_variable_MUST_BE_CLEAR_FOR_REPL.has_value())
+                {
+                    m_ircontext.pop_eval_result();
+                    left_result = m_ircontext.c().load_var(
+                        node->m_IR_shortcut_variable_MUST_BE_CLEAR_FOR_REPL.value());
+                }
+                else
+                    left_result = m_ircontext.take_eval_result();
+
                 switch (node->m_operator)
                 {
                 case AstValueBinaryOperator::LOGICAL_AND:
@@ -3570,67 +2436,37 @@ namespace wo
                     break;
                 }
 
-                m_ircontext.eval_to_assign_if_not_ignore(
-                    node->m_IR_value_to_store_shortcut_result_MUST_BE_CLEAR_FOR_REPL.value(),
-                    std::nullopt);
+                // The right operand writes the same variable, or only runs when
+                // nobody reads the result.
+                if (node->m_IR_shortcut_variable_MUST_BE_CLEAR_FOR_REPL.has_value())
+                {
+                    m_ircontext.eval_to_assign(
+                        lang_ValueInstance::Storage(node->m_IR_shortcut_variable_MUST_BE_CLEAR_FOR_REPL.value()),
+                        m_origin_types.m_bool.m_type_instance,
+                        std::nullopt);
+                }
+                else
+                    m_ircontext.eval_and_ignore();
 
                 WO_CONTINUE_PROCESS(node->m_right);
 
                 node->m_LANG_hold_state = AstValueBinaryOperator::IR_HOLD_FOR_LAND_LOR_RIGHT;
                 return HOLD;
             }
-            case  AstValueBinaryOperator::IR_HOLD_FOR_LAND_LOR_RIGHT:
+            case AstValueBinaryOperator::IR_HOLD_FOR_LAND_LOR_RIGHT:
             {
                 m_ircontext.c().bind(m_ircontext.c().named_label(node, "#lshortcut"));
 
                 m_ircontext.apply_eval_result(
                     [&](BytecodeGenerateContext::EvalResult& result)
                     {
-                        auto* const shortcut_evaled_value =
-                            node->m_IR_value_to_store_shortcut_result_MUST_BE_CLEAR_FOR_REPL.value();
-
+                        // The right operand's assignment: the variable holds the value.
                         m_ircontext.pop_eval_result();
 
-                        const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                        if (target_storage.has_value())
-                        {
-                            auto& [need_box, target] = target_storage.value();
-                            woort_IRValue* const* const target_irvalue =
-                                std::get_if<woort_IRValue*>(&target);
-
-                            if (target_irvalue == nullptr)
-                            {
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(
-                                        shortcut_evaled_value,
-                                        need_box.value(),
-                                        shortcut_evaled_value);
-
-                                m_ircontext.c().store(
-                                    std::get<woort_IRStaticIndex>(target),
-                                    shortcut_evaled_value);
-                            }
-                            else
-                            {
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(
-                                        *target_irvalue,
-                                        need_box.value(),
-                                        shortcut_evaled_value);
-                                else
-                                    m_ircontext.c().mov(
-                                        *target_irvalue,
-                                        shortcut_evaled_value);
-                            }
-
-                        }
-                        else
-                        {
-                            result.set_result_stack_temp(
-                                m_ircontext,
-                                shortcut_evaled_value,
-                                node->m_LANG_determined_type.value());
-                        }
+                        result.deliver(
+                            m_ircontext,
+                            m_ircontext.c().load_var(node->m_IR_shortcut_variable_MUST_BE_CLEAR_FOR_REPL.value()),
+                            node->m_LANG_determined_type.value());
                     }
                 );
                 break;
@@ -3641,255 +2477,44 @@ namespace wo
                 m_ircontext.apply_eval_result(
                     [&](BytecodeGenerateContext::EvalResult& result)
                     {
-                        auto* const right_opnum = m_ircontext.get_eval_result();
-                        auto* const left_opnum = m_ircontext.get_eval_result();
+                        // The left operand was evaluated first: it is the further one down.
+                        const woort_IRv2Value* const right_opnum = m_ircontext.take_eval_result();
+                        const woort_IRv2Value* const left_opnum = m_ircontext.take_eval_result();
 
-                        using binary_op_t = void (IRCompiler::*)(
-                            woort_IRValue*, const woort_IRValue*, const woort_IRValue*);
+                        IRCompiler& c = m_ircontext.c();
 
-                        binary_op_t binary_op;
-
-                        lang_TypeInstance* left_type_instance = node->m_left->m_LANG_determined_type.value();
-                        auto* left_determined_type = left_type_instance->get_determined_type().value();
-
+                        const woort_IRv2Value* value = nullptr;
                         switch (node->m_operator)
                         {
                         case AstValueBinaryOperator::ADD:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                            case lang_TypeInstance::DeterminedType::HANDLE:
-                                binary_op = &IRCompiler::addi;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::addr;
-                                break;
-                            case lang_TypeInstance::DeterminedType::STRING:
-                                binary_op = &IRCompiler::adds;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
+                            value = c.add(left_opnum, right_opnum);
                             break;
                         case AstValueBinaryOperator::SUBSTRACT:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                            case lang_TypeInstance::DeterminedType::HANDLE:
-                                binary_op = &IRCompiler::subi;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::subr;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
+                            value = c.sub(left_opnum, right_opnum);
                             break;
                         case AstValueBinaryOperator::MULTIPLY:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                                binary_op = &IRCompiler::muli;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::mulr;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
+                            value = c.mul(left_opnum, right_opnum);
                             break;
                         case AstValueBinaryOperator::DIVIDE:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                                binary_op = &IRCompiler::divi;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::divr;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
+                            value = c.div(left_opnum, right_opnum);
                             break;
                         case AstValueBinaryOperator::MODULO:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                                binary_op = &IRCompiler::modi;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::modr;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
-                            break;
-                        case AstValueBinaryOperator::LOGICAL_AND:
-                            binary_op = &IRCompiler::land;
-                            break;
-                        case AstValueBinaryOperator::LOGICAL_OR:
-                            binary_op = &IRCompiler::lor;
+                            value = c.mod(left_opnum, right_opnum);
                             break;
                         case AstValueBinaryOperator::GREATER:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                            case lang_TypeInstance::DeterminedType::HANDLE:
-                                binary_op = &IRCompiler::gti;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::gtr;
-                                break;
-                            case lang_TypeInstance::DeterminedType::STRING:
-                                binary_op = &IRCompiler::gts;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
-                            break;
                         case AstValueBinaryOperator::GREATER_EQUAL:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                            case lang_TypeInstance::DeterminedType::HANDLE:
-                                binary_op = &IRCompiler::gei;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::ger;
-                                break;
-                            case lang_TypeInstance::DeterminedType::STRING:
-                                binary_op = &IRCompiler::ges;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
-                            break;
                         case AstValueBinaryOperator::LESS:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                            case lang_TypeInstance::DeterminedType::HANDLE:
-                                binary_op = &IRCompiler::lti;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::ltr;
-                                break;
-                            case lang_TypeInstance::DeterminedType::STRING:
-                                binary_op = &IRCompiler::lts;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
-                            break;
                         case AstValueBinaryOperator::LESS_EQUAL:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                            case lang_TypeInstance::DeterminedType::HANDLE:
-                                binary_op = &IRCompiler::lei;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::ler;
-                                break;
-                            case lang_TypeInstance::DeterminedType::STRING:
-                                binary_op = &IRCompiler::les;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
-                            break;
                         case AstValueBinaryOperator::EQUAL:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::HANDLE:
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                            case lang_TypeInstance::DeterminedType::BOOLEAN:
-                                binary_op = &IRCompiler::eqi;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::eqr;
-                                break;
-                            case lang_TypeInstance::DeterminedType::STRING:
-                                binary_op = &IRCompiler::eqs;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
-                            break;
                         case AstValueBinaryOperator::NOT_EQUAL:
-                            switch (left_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::HANDLE:
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                            case lang_TypeInstance::DeterminedType::BOOLEAN:
-                                binary_op = &IRCompiler::nei;
-                                break;
-                            case lang_TypeInstance::DeterminedType::REAL:
-                                binary_op = &IRCompiler::ner;
-                                break;
-                            case lang_TypeInstance::DeterminedType::STRING:
-                                binary_op = &IRCompiler::nes;
-                                break;
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
+                            value = c.cmp(comparison_predicate(node->m_operator), left_opnum, right_opnum);
                             break;
                         default:
                             wo_error("Unknown operator.");
                             break;
                         }
 
-                        if (binary_op == &IRCompiler::divi || binary_op == &IRCompiler::modi)
-                        {
-                            check_and_generate_check_ir_for_divi_and_modi(
-                                m_ircontext, node->m_left, node->m_right, left_opnum, right_opnum);
-                        }
-
-                        const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                        if (target_storage.has_value())
-                        {
-                            auto& [need_box, target] = target_storage.value();
-                            woort_IRValue* const* const target_irvalue =
-                                std::get_if<woort_IRValue*>(&target);
-
-                            if (target_irvalue == nullptr)
-                            {
-                                woort_IRValue* const v = m_ircontext.c().new_value();
-                                (m_ircontext.c().*binary_op)(v, left_opnum, right_opnum);
-
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                            }
-                            else
-                            {
-                                (m_ircontext.c().*binary_op)(*target_irvalue, left_opnum, right_opnum);
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(
-                                        *target_irvalue, need_box.value(), *target_irvalue);
-                            }
-                        }
-                        else
-                        {
-                            woort_IRValue* const v = m_ircontext.c().new_value();
-
-                            (m_ircontext.c().*binary_op)(v, left_opnum, right_opnum);
-
-                            result.set_result_stack_temp(
-                                m_ircontext, v, node->m_LANG_determined_type.value());
-                        }
+                        result.deliver(m_ircontext, value, node->m_LANG_determined_type.value());
                     });
 
                 break;
@@ -3919,157 +2544,69 @@ namespace wo
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                    auto* opnum_to_unary = m_ircontext.get_eval_result();
+                    const woort_IRv2Value* const opnum_to_unary = m_ircontext.take_eval_result();
 
+                    const woort_IRv2Value* value = nullptr;
                     switch (node->m_operator)
                     {
                     case AstValueUnaryOperator::NEGATIVE:
-                    {
-                        lang_TypeInstance* operand_type_instance =
-                            node->m_operand->m_LANG_determined_type.value();
-                        auto operand_determined_type =
-                            operand_type_instance->get_determined_type().value();
-
-                        if (target_storage.has_value())
-                        {
-                            auto& [need_box, target] = target_storage.value();
-                            woort_IRValue* const* const target_irvalue =
-                                std::get_if<woort_IRValue*>(&target);
-
-                            if (target_irvalue == nullptr)
-                            {
-                                woort_IRValue* const v = m_ircontext.c().new_value();
-
-                                switch (operand_determined_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                {
-                                    m_ircontext.c().negi(v, opnum_to_unary);
-                                    break;
-                                }
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                {
-                                    m_ircontext.c().negr(v, opnum_to_unary);
-                                    break;
-                                }
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(
-                                        v, need_box.value(), v);
-
-                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                            }
-                            else
-                            {
-                                switch (operand_determined_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                {
-                                    m_ircontext.c().negi(*target_irvalue, opnum_to_unary);
-                                    break;
-                                }
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                {
-                                    m_ircontext.c().negr(*target_irvalue, opnum_to_unary);
-                                    break;
-                                }
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(
-                                        *target_irvalue,
-                                        need_box.value(),
-                                        *target_irvalue);
-                            }
-                        }
-                        else
-                        {
-                            woort_IRValue* const v = m_ircontext.c().new_value();
-
-                            switch (operand_determined_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::INTEGER:
-                            {
-                                m_ircontext.c().negi(v, opnum_to_unary);
-                                break;
-                            }
-                            case lang_TypeInstance::DeterminedType::REAL:
-                            {
-                                m_ircontext.c().negr(v, opnum_to_unary);
-                                break;
-                            }
-                            default:
-                                wo_error("Unknown type.");
-                                break;
-                            }
-                            result.set_result_stack_temp(
-                                m_ircontext, v, node->m_LANG_determined_type.value());
-                        }
+                        value = m_ircontext.c().neg(opnum_to_unary);
                         break;
-                    }
                     case AstValueUnaryOperator::LOGICAL_NOT:
-                    {
-                        if (target_storage.has_value())
-                        {
-                            auto& [need_box, target] = target_storage.value();
-                            woort_IRValue* const* const target_irvalue =
-                                std::get_if<woort_IRValue*>(&target);
-
-                            if (target_irvalue == nullptr)
-                            {
-                                woort_IRValue* const v = m_ircontext.c().new_value();
-
-                                m_ircontext.c().lnot(v, opnum_to_unary);
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(
-                                        v, need_box.value(), v);
-
-                                m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                            }
-                            else
-                            {
-                                m_ircontext.c().lnot(*target_irvalue, opnum_to_unary);
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(
-                                        *target_irvalue,
-                                        need_box.value(),
-                                        *target_irvalue);
-                            }
-                        }
-                        else
-                        {
-                            woort_IRValue* const v = m_ircontext.c().new_value();
-
-                            m_ircontext.c().lnot(v, opnum_to_unary);
-
-                            result.set_result_stack_temp(
-                                m_ircontext, v, node->m_LANG_determined_type.value());
-                        }
+                        value = m_ircontext.c().not_(opnum_to_unary);
                         break;
-                    }
                     default:
                         wo_error("Unknown operator.");
                         break;
                     }
+
+                    result.deliver(m_ircontext, value, node->m_LANG_determined_type.value());
                 }
             );
         }
         return WO_EXCEPT_ERROR(state, OKAY);
     }
+    /*
+        Pushes the request a branch of a conditional expression (?:) is evaluated
+        under. Both branches hand their value over the same way:
+          the upper level assigns it   both branches write the target of the upper level;
+          nobody reads it              the branch runs for its side effects only;
+          otherwise                    both branches write a variable, read once the branches meet.
+    */
+    static void begin_value_branch(LangContext& lang, ast::AstValueTribleOperator* node)
+    {
+        BytecodeGenerateContext& ctx = lang.m_ircontext;
+
+        if (ctx.upper_need_assign())
+        {
+            ctx.eval_for_upper();
+            return;
+        }
+
+        if (ctx.is_eval_result_just_ignored())
+        {
+            ctx.eval_and_ignore();
+            return;
+        }
+
+        if (!node->m_IR_result_variable_MUST_BE_CLEAR_FOR_REPL.has_value())
+        {
+            node->m_IR_result_variable_MUST_BE_CLEAR_FOR_REPL.emplace(
+                ctx.c().variable(convert_lang_type_to_irv2_slot(node->m_LANG_determined_type.value()), nullptr));
+        }
+
+        ctx.eval_to_assign(
+            lang_ValueInstance::Storage(node->m_IR_result_variable_MUST_BE_CLEAR_FOR_REPL.value()),
+            node->m_LANG_determined_type.value(),
+            std::nullopt);
+    }
+
     WO_PASS_PROCESSER(AstValueTribleOperator)
     {
         if (state == UNPROCESSED)
         {
             // Clear stale IR state from prior compilation (REPL re-compile).
-            node->m_IR_cond_eval_result_MUST_BE_CLEAR_FOR_REPL.reset();
+            node->m_IR_result_variable_MUST_BE_CLEAR_FOR_REPL.reset();
 
             if (node->m_condition->m_evaled_const_value.has_value())
             {
@@ -4090,37 +2627,15 @@ namespace wo
                     m_ircontext.begin_eval_readonly();
                     if (!pass_final_value(lex, binop->m_left))
                         return FAILED;
-                    auto* left_val = m_ircontext.get_eval_result();
+                    auto* left_val = m_ircontext.take_eval_result();
 
                     m_ircontext.begin_eval_readonly();
                     if (!pass_final_value(lex, binop->m_right))
                         return FAILED;
-                    auto* right_val = m_ircontext.get_eval_result();
+                    auto* right_val = m_ircontext.take_eval_result();
 
                     emit_optimized_jcc_negated(m_ircontext.c(), binop, left_val, right_val,
                         m_ircontext.c().named_label(node, "#cond_false"));
-
-                    if (m_ircontext.is_eval_result_just_ignored())
-                    {
-                        m_ircontext.eval_and_ignore();
-                    }
-                    else if (m_ircontext.upper_need_get_result()
-                        && !m_ircontext.upper_need_assign())
-                    {
-                        woort_IRValue* const v = m_ircontext.c().new_value();
-                        node->m_IR_cond_eval_result_MUST_BE_CLEAR_FOR_REPL.emplace(v);
-
-                        if (m_ircontext.upper_need_box())
-                            m_ircontext.eval_to_assign_box(v, std::nullopt);
-                        else
-                            m_ircontext.eval_to_assign(v, std::nullopt);
-                    }
-                    else
-                        m_ircontext.eval_for_upper();
-
-                    WO_CONTINUE_PROCESS(node->m_true_value);
-
-                    node->m_LANG_hold_state = AstValueTribleOperator::IR_HOLD_FOR_BRANCH_A_EVAL;
                 }
                 else
                 {
@@ -4128,7 +2643,13 @@ namespace wo
                     WO_CONTINUE_PROCESS(node->m_condition);
 
                     node->m_LANG_hold_state = AstValueTribleOperator::IR_HOLD_FOR_COND_EVAL;
+                    return HOLD;
                 }
+
+                begin_value_branch(*this, node);
+                WO_CONTINUE_PROCESS(node->m_true_value);
+
+                node->m_LANG_hold_state = AstValueTribleOperator::IR_HOLD_FOR_BRANCH_A_EVAL;
             }
             return HOLD;
         }
@@ -4138,28 +2659,10 @@ namespace wo
             {
             case AstValueTribleOperator::IR_HOLD_FOR_COND_EVAL:
             {
-                const woort_IRValue* const cond = m_ircontext.get_eval_result();
+                const woort_IRv2Value* const cond = m_ircontext.take_eval_result();
                 m_ircontext.c().jccz(cond, m_ircontext.c().named_label(node, "#cond_false"));
 
-                if (m_ircontext.is_eval_result_just_ignored())
-                {
-                    m_ircontext.eval_and_ignore();
-                }
-                else if (m_ircontext.upper_need_get_result()
-                    && !m_ircontext.upper_need_assign())
-                {
-                    woort_IRValue* const v = m_ircontext.c().new_value();
-                    node->m_IR_cond_eval_result_MUST_BE_CLEAR_FOR_REPL.emplace(v);
-
-                    // Eval for box if need box.
-                    if (m_ircontext.upper_need_box())
-                        m_ircontext.eval_to_assign_box(v, std::nullopt);
-                    else
-                        m_ircontext.eval_to_assign(v, std::nullopt);
-                }
-                else
-                    m_ircontext.eval_for_upper();
-
+                begin_value_branch(*this, node);
                 WO_CONTINUE_PROCESS(node->m_true_value);
 
                 node->m_LANG_hold_state = AstValueTribleOperator::IR_HOLD_FOR_BRANCH_A_EVAL;
@@ -4170,29 +2673,15 @@ namespace wo
                 m_ircontext.c().jmp(m_ircontext.c().named_label(node, "#cond_end"));
                 m_ircontext.c().bind(m_ircontext.c().named_label(node, "#cond_false"));
 
-                if (node->m_IR_cond_eval_result_MUST_BE_CLEAR_FOR_REPL.has_value())
+                if (!m_ircontext.is_eval_result_just_ignored())
                 {
+                    // The true branch's assignment, to the variable or to the target
+                    // of the upper level: the value is there now.
                     m_ircontext.pop_eval_result();
-
-                    woort_IRValue* const v = node->m_IR_cond_eval_result_MUST_BE_CLEAR_FOR_REPL.value();
-
-                    // Eval for box if need box.
-                    if (m_ircontext.upper_need_box())
-                        m_ircontext.eval_to_assign_box(v, std::nullopt);
-                    else
-                        m_ircontext.eval_to_assign(v, std::nullopt);
                 }
-                else if (m_ircontext.is_eval_result_just_ignored())
-                {
-                    m_ircontext.eval_and_ignore();
-                }
-                else
-                {
-                    if (m_ircontext.upper_need_assign())
-                        m_ircontext.pop_eval_result();
 
-                    m_ircontext.eval_for_upper();
-                }
+                // The false branch hands its value over the same way.
+                begin_value_branch(*this, node);
 
                 WO_CONTINUE_PROCESS(node->m_false_value);
 
@@ -4203,25 +2692,34 @@ namespace wo
             {
                 m_ircontext.c().bind(m_ircontext.c().named_label(node, "#cond_end"));
 
-                if (node->m_IR_cond_eval_result_MUST_BE_CLEAR_FOR_REPL.has_value()
-                    || m_ircontext.is_eval_result_just_ignored())
+                if (node->m_IR_result_variable_MUST_BE_CLEAR_FOR_REPL.has_value())
                 {
                     m_ircontext.apply_eval_result(
                         [&](BytecodeGenerateContext::EvalResult& result)
                         {
-                            wo_assert(!result.get_assign_target(node->m_LANG_determined_type.value()).has_value());
+                            // The false branch's assignment: the variable holds the value.
                             m_ircontext.pop_eval_result();
 
-                            result.set_result_stack_temp(
-                                m_ircontext, node->m_IR_cond_eval_result_MUST_BE_CLEAR_FOR_REPL.value(),
-                                /* Assure no box, it has been boxed in branch eval. */
-                                m_origin_types.m_dynamic.m_type_instance);
+                            result.deliver(
+                                m_ircontext,
+                                m_ircontext.c().load_var(node->m_IR_result_variable_MUST_BE_CLEAR_FOR_REPL.value()),
+                                node->m_LANG_determined_type.value());
                         }
                     );
                 }
                 else
                 {
-                    m_ircontext.cleanup_for_eval_upper();
+                    if (!m_ircontext.is_eval_result_just_ignored())
+                    {
+                        // The false branch's assignment to the target of the upper
+                        // level: the value is there now.
+                        m_ircontext.pop_eval_result();
+                    }
+
+                    // The branches wrote the target of the upper level themselves, or
+                    // nobody wants a value: the request is consumed, that is all.
+                    m_ircontext.apply_eval_result(
+                        [&](BytecodeGenerateContext::EvalResult&) noexcept {});
                 }
                 break;
             }
@@ -4246,22 +2744,19 @@ namespace wo
 
                 node->m_LANG_hold_state = AstValueIndex::IR_HOLD_FOR_OVERLOAD_CALL_EVAL;
             }
-            else if (!node->m_LANG_fast_index_for_struct.has_value())
-            {
-                m_ircontext.do_eval_if_not_ignore(
-                    &BytecodeGenerateContext::begin_eval_readonly);
-                WO_CONTINUE_PROCESS(node->m_index);
-
-                m_ircontext.do_eval_if_not_ignore(
-                    &BytecodeGenerateContext::begin_eval_readonly);
-                WO_CONTINUE_PROCESS(node->m_container);
-
-                node->m_LANG_hold_state = AstValueIndex::IR_HOLD_FOR_NORMAL_LR_EVAL;
-            }
             else
             {
+                // The container, then the index, in the order written.
                 m_ircontext.do_eval_if_not_ignore(
                     &BytecodeGenerateContext::begin_eval_readonly);
+
+                if (!node->m_LANG_fast_index_for_struct.has_value())
+                {
+                    m_ircontext.do_eval_if_not_ignore(
+                        &BytecodeGenerateContext::begin_eval_readonly);
+                    WO_CONTINUE_PROCESS(node->m_index);
+                }
+
                 WO_CONTINUE_PROCESS(node->m_container);
 
                 node->m_LANG_hold_state = AstValueIndex::IR_HOLD_FOR_NORMAL_LR_EVAL;
@@ -4283,220 +2778,26 @@ namespace wo
                 m_ircontext.apply_eval_result(
                     [&](BytecodeGenerateContext::EvalResult& result)
                     {
-                        lang_TypeInstance* const result_type_instance =
-                            node->m_LANG_determined_type.value();
+                        IRCompiler& c = m_ircontext.c();
 
-                        const auto& asigned_target =
-                            result.get_assign_target(result_type_instance);
-
-                        lang_TypeInstance* const container_type_instance =
-                            node->m_container->m_LANG_determined_type.value();
-                        auto* const determined_container_type =
-                            container_type_instance->get_determined_type().value();
-
-                        if (determined_container_type->m_base_type == lang_TypeInstance::DeterminedType::STRUCT
-                            || determined_container_type->m_base_type == lang_TypeInstance::DeterminedType::TUPLE)
+                        // The container was evaluated first, so the index is on top.
+                        const woort_IRv2Value* index_opnum;
+                        if (node->m_LANG_fast_index_for_struct.has_value())
                         {
-                            auto* container_opnum = m_ircontext.get_eval_result();
-
-                            wo_assert(node->m_LANG_fast_index_for_struct.has_value());
-
-                            const uint32_t fast_index = (uint32_t)node->m_LANG_fast_index_for_struct.value();
-
-                            if (asigned_target.has_value())
-                            {
-                                const auto& [need_box, target] = asigned_target.value();
-                                woort_IRValue* const* const target_irvalue =
-                                    std::get_if<woort_IRValue*>(&target);
-
-                                woort_IRValue* const v = target_irvalue
-                                    ? *target_irvalue
-                                    : m_ircontext.c().new_value();
-
-                                m_ircontext.c().ldidstruct(v, container_opnum, fast_index);
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                                if (target_irvalue == nullptr)
-                                    m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                            }
-                            else
-                            {
-                                result.set_result_struct_index(
-                                    m_ircontext,
-                                    container_opnum,
-                                    fast_index,
-                                    node->m_LANG_determined_type.value());
-                            }
+                            // A member: the field offset is known.
+                            index_opnum = c.const_int((woort_Int)node->m_LANG_fast_index_for_struct.value());
                         }
                         else
-                        {
-                            woort_IRValue* make_result_target = nullptr;
+                            index_opnum = m_ircontext.take_eval_result();
 
-                            std::optional<woort_IRStaticIndex> need_write_back_to_static =
-                                std::nullopt;
+                        const woort_IRv2Value* const container_opnum = m_ircontext.take_eval_result();
 
-                            std::optional<woort_BoxValueType> need_box;
-
-                            if (asigned_target.has_value())
-                            {
-                                const auto& [nb, target] = asigned_target.value();
-                                need_box = nb;
-
-                                woort_IRValue* const* const target_irvalue =
-                                    std::get_if<woort_IRValue*>(&target);
-
-                                if (target_irvalue == nullptr)
-                                {
-                                    need_write_back_to_static.emplace(
-                                        std::get<woort_IRStaticIndex>(target));
-
-                                    make_result_target = m_ircontext.c().new_value();
-                                }
-                                else
-                                {
-                                    make_result_target = *target_irvalue;
-                                }
-                            }
-                            else
-                                make_result_target = m_ircontext.c().new_value();
-
-                            auto* const determined_result_type =
-                                result_type_instance->get_determined_type().value();
-
-                            bool use_x_variant = true;
-                            switch (determined_result_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                            case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                            case lang_TypeInstance::DeterminedType::base_type::REAL:
-                            case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                /* Only IRB need unbox */
-                                use_x_variant = false;
-                            default:
-                                break;
-                            }
-
-                            bool need_extra_box_for_unsafe_cast_optimize = false;
-                            if (need_box.has_value())
-                            {
-                                woort_BoxValueType box_type;
-                                if (result_type_instance->is_need_to_box_in_IR(&box_type))
-                                {
-                                    if (box_type != need_box.value())
-                                        need_extra_box_for_unsafe_cast_optimize = true;
-                                    else if (!use_x_variant)
-                                        use_x_variant = true;
-                                }
-                            }
-
-                            switch (determined_container_type->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::ARRAY:
-                            case lang_TypeInstance::DeterminedType::VECTOR:
-                            {
-                                auto* index_opnum = m_ircontext.get_eval_result();
-                                auto* container_opnum = m_ircontext.get_eval_result();
-
-                                if (use_x_variant)
-                                    m_ircontext.c().ldidvecx(
-                                        make_result_target, container_opnum, index_opnum);
-                                else
-                                    m_ircontext.c().ldidvec(
-                                        make_result_target, container_opnum, index_opnum);
-
-                                break;
-                            }
-                            case lang_TypeInstance::DeterminedType::DICTIONARY:
-                            case lang_TypeInstance::DeterminedType::MAPPING:
-                            {
-                                auto* index_opnum = m_ircontext.get_eval_result();
-                                auto* container_opnum = m_ircontext.get_eval_result();
-
-                                auto* key_type_instance =
-                                    determined_container_type->m_external_type_description.m_dictionary_or_mapping->m_key_type;
-                                auto* key_determined_type =
-                                    key_type_instance->get_determined_type().value();
-
-                                if (use_x_variant)
-                                {
-                                    switch (key_determined_type->m_base_type)
-                                    {
-                                    case lang_TypeInstance::DeterminedType::INTEGER:
-                                        m_ircontext.c().ldiddictix(make_result_target, container_opnum, index_opnum);
-                                        break;
-                                    case lang_TypeInstance::DeterminedType::REAL:
-                                        m_ircontext.c().ldiddictrx(make_result_target, container_opnum, index_opnum);
-                                        break;
-                                    case lang_TypeInstance::DeterminedType::BOOLEAN:
-                                        m_ircontext.c().ldiddictbx(make_result_target, container_opnum, index_opnum);
-                                        break;
-                                    default:
-                                        m_ircontext.c().ldiddictxx(make_result_target, container_opnum, index_opnum);
-                                        break;
-                                    }
-                                }
-                                else
-                                {
-                                    switch (key_determined_type->m_base_type)
-                                    {
-                                    case lang_TypeInstance::DeterminedType::INTEGER:
-                                        m_ircontext.c().ldiddicti(make_result_target, container_opnum, index_opnum);
-                                        break;
-                                    case lang_TypeInstance::DeterminedType::REAL:
-                                        m_ircontext.c().ldiddictr(make_result_target, container_opnum, index_opnum);
-                                        break;
-                                    case lang_TypeInstance::DeterminedType::BOOLEAN:
-                                        m_ircontext.c().ldiddictb(make_result_target, container_opnum, index_opnum);
-                                        break;
-                                    default:
-                                        m_ircontext.c().ldiddictx(make_result_target, container_opnum, index_opnum);
-                                        break;
-                                    }
-                                }
-
-                                if (need_extra_box_for_unsafe_cast_optimize)
-                                    m_ircontext.c().boxdyn(
-                                        make_result_target, need_box.value(), make_result_target);
-
-                                break;
-                            }
-                            case lang_TypeInstance::DeterminedType::STRING:
-                            {
-                                auto* index_opnum = m_ircontext.get_eval_result();
-                                auto* container_opnum = m_ircontext.get_eval_result();
-
-                                m_ircontext.c().ldidstring(make_result_target, container_opnum, index_opnum);
-                                if (need_box.has_value())
-                                    m_ircontext.c().boxdyn(make_result_target, need_box.value(), make_result_target);
-                                break;
-                            }
-                            case lang_TypeInstance::DeterminedType::STRUCT:
-                            case lang_TypeInstance::DeterminedType::TUPLE:
-                            default:
-                                wo_error("Unknown type.");
-                            }
-
-                            if (asigned_target.has_value())
-                            {
-                                if (need_extra_box_for_unsafe_cast_optimize)
-                                    m_ircontext.c().boxdyn(
-                                        make_result_target, need_box.value(), make_result_target);
-
-                                if (need_write_back_to_static.has_value())
-                                {
-                                    m_ircontext.c().store(need_write_back_to_static.value(), make_result_target);
-                                }
-                            }
-                            else
-                            {
-                                result.set_result_stack_temp(
-                                    m_ircontext,
-                                    make_result_target,
-                                    node->m_LANG_determined_type.value());
-                            }
-                        }
-                        /////////////////////////////////////////////////////////////////////////
+                        result.deliver(m_ircontext,
+                            c.get(
+                                convert_lang_type_to_irv2_slot(node->m_LANG_determined_type.value()),
+                                container_opnum,
+                                index_opnum),
+                            node->m_LANG_determined_type.value());
                     }
                 );
                 break;
@@ -4511,32 +2812,30 @@ namespace wo
     {
         if (state == UNPROCESSED)
         {
-            std::vector<AstStructFieldValuePair*> struct_value_tobe_make(
-                node->m_fields.rbegin(), node->m_fields.rend());
+            // A struct of a declared type evaluates its values in the order of its
+            // members, an anonymous one in the order written. The process stack runs
+            // the last pushed first.
+            std::vector<ast::AstStructFieldValuePair*> fields(node->m_fields.rbegin(), node->m_fields.rend());
 
             if (node->m_marked_struct_type.has_value())
             {
-                // Making specify struct.
-                auto* struct_type_instance = node->m_marked_struct_type.value()->m_LANG_determined_type.value();
-                auto* struct_determined_type = struct_type_instance->get_determined_type().value();
-                auto* struct_detail_info = struct_determined_type->m_external_type_description.m_struct;
+                auto* struct_detail_info = node->m_marked_struct_type.value()->m_LANG_determined_type.value()
+                    ->get_determined_type().value()->m_external_type_description.m_struct;
 
-                std::sort(struct_value_tobe_make.begin(), struct_value_tobe_make.end(),
-                    [&struct_detail_info](AstStructFieldValuePair* a, AstStructFieldValuePair* b)
+                std::sort(fields.begin(), fields.end(),
+                    [struct_detail_info](ast::AstStructFieldValuePair* a, ast::AstStructFieldValuePair* b)
                     {
-                        const auto offset_a = struct_detail_info->m_member_types.at(a->m_name).m_offset;
-                        const auto offset_b = struct_detail_info->m_member_types.at(b->m_name).m_offset;
-                        return offset_a > offset_b;
+                        return struct_detail_info->m_member_types.at(a->m_name).m_offset
+                            > struct_detail_info->m_member_types.at(b->m_name).m_offset;
                     });
             }
 
-            for (auto* field_value : struct_value_tobe_make)
+            for (auto* field : fields)
             {
                 m_ircontext.do_eval_if_not_ignore(
-                    &BytecodeGenerateContext::eval_to_push);
-                WO_CONTINUE_PROCESS(field_value->m_value);
+                    &BytecodeGenerateContext::begin_eval_readonly);
+                WO_CONTINUE_PROCESS(field->m_value);
             }
-
             return HOLD;
         }
         else if (state == HOLD)
@@ -4544,44 +2843,14 @@ namespace wo
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                    if (target_storage.has_value())
-                    {
-                        auto& [need_box, target] = target_storage.value();
-                        woort_IRValue* const* const target_irvalue =
-                            std::get_if<woort_IRValue*>(&target);
+                    std::vector<const woort_IRv2Value*> values;
+                    take_eval_values(m_ircontext, node->m_fields.size(), values);
 
-                        if (target_irvalue == nullptr)
-                        {
-                            woort_IRValue* const v = m_ircontext.c().new_value();
-                            m_ircontext.c().mkstruct(
-                                v,
-                                (uint32_t)node->m_fields.size());
-
-                            if (need_box.has_value())
-                                m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                            m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                        }
-                        else
-                        {
-                            m_ircontext.c().mkstruct(
-                                *target_irvalue,
-                                (uint32_t)node->m_fields.size());
-
-                            if (need_box.has_value())
-                                m_ircontext.c().boxdyn(
-                                    *target_irvalue, need_box.value(), *target_irvalue);
-                        }
-                    }
-                    else
-                    {
-                        woort_IRValue* const v = m_ircontext.c().new_value();
-                        m_ircontext.c().mkstruct(
-                            v,
-                            (uint32_t)node->m_fields.size());
-                        result.set_result_stack_temp(m_ircontext, v, node->m_LANG_determined_type.value());
-                    }
+                    // The values arrive in the order they were evaluated, which is the
+                    // order of the members.
+                    result.deliver(m_ircontext,
+                        m_ircontext.c().mkstruct(values),
+                        node->m_LANG_determined_type.value());
                 }
             );
         }
@@ -4607,57 +2876,21 @@ namespace wo
                 {
                     const bool has_mkunion_value = node->m_packed_value.has_value();
 
-                    auto* mkunion_value = has_mkunion_value
-                        ? m_ircontext.get_eval_result()
-                        : m_ircontext.c().load_imm_nil();
+                    // What the item handed over is taken even when it is void:
+                    // a void item is no item, nil is the packing value.
+                    const woort_IRv2Value* mkunion_value =
+                        has_mkunion_value ? m_ircontext.take_eval_result()
+                                          : m_ircontext.c().const_nil();
 
-                    // Void, use nil as packing value.
                     if (has_mkunion_value
                         && node->m_packed_value.value()->m_LANG_determined_type.value()->is_based_on_void_in_IR())
                     {
-                        mkunion_value = m_ircontext.c().load_imm_nil();
+                        mkunion_value = m_ircontext.c().const_nil();
                     }
 
-                    const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                    if (target_storage.has_value())
-                    {
-                        auto& [need_box, target] = target_storage.value();
-                        (void)need_box;
-
-                        woort_IRValue* const* const target_irvalue =
-                            std::get_if<woort_IRValue*>(&target);
-
-                        if (target_irvalue == nullptr)
-                        {
-                            woort_IRValue* const v = m_ircontext.c().new_value();
-
-                            m_ircontext.c().mkunion(
-                                v,
-                                mkunion_value,
-                                (uint32_t)node->m_index);
-
-                            m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                        }
-                        else
-                        {
-                            m_ircontext.c().mkunion(
-                                *target_irvalue,
-                                mkunion_value,
-                                (uint32_t)node->m_index);
-                        }
-                    }
-                    else
-                    {
-                        woort_IRValue* const v = m_ircontext.c().new_value();
-
-                        m_ircontext.c().mkunion(
-                            v,
-                            mkunion_value,
-                            (uint32_t)node->m_index);
-
-                        result.set_result_stack_temp(
-                            m_ircontext, v, node->m_LANG_determined_type.value());
-                    }
+                    result.deliver(m_ircontext,
+                        m_ircontext.c().mkunion(mkunion_value, (uint32_t)node->m_index),
+                        node->m_LANG_determined_type.value());
                 }
             );
         }
@@ -4669,97 +2902,49 @@ namespace wo
         m_ircontext.apply_eval_result(
             [&](BytecodeGenerateContext::EvalResult& result)
             {
-                AstValueFunction* current_func = node->m_LANG_function_instance.value();
-
-                const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                if (target_storage.has_value())
-                {
-                    auto& [need_box, target] = target_storage.value();
-                    woort_IRValue* const* const target_irvalue =
-                        std::get_if<woort_IRValue*>(&target);
-
-                    if (target_irvalue == nullptr)
-                    {
-                        woort_IRValue* const v = m_ircontext.c().new_value();
-                        m_ircontext.c().packarg(
-                            v,
-                            (uint16_t)current_func->m_parameters.size());
-
-                        if (need_box.has_value())
-                            m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                        m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                    }
-                    else
-                    {
-                        m_ircontext.c().packarg(
-                            *target_irvalue,
-                            (uint16_t)current_func->m_parameters.size());
-
-                        if (need_box.has_value())
-                            m_ircontext.c().boxdyn(
-                                *target_irvalue, need_box.value(), *target_irvalue);
-                    }
-                }
-                else
-                {
-                    woort_IRValue* const v = m_ircontext.c().new_value();
-
-                    m_ircontext.c().packarg(
-                        v,
-                        (uint16_t)current_func->m_parameters.size());
-
-                    result.set_result_stack_temp(m_ircontext, v, node->m_LANG_determined_type.value());
-                }
+                // Everything beyond the declared parameters, as a vector.
+                result.deliver(m_ircontext, m_ircontext.c().packargs(), node->m_LANG_determined_type.value());
             }
         );
         return OKAY;
     }
     WO_PASS_PROCESSER(AstValueIROpnum)
     {
+        // A value the generator computed earlier, in place of an expression that must not be evaluated twice.
         wo_assert(state == UNPROCESSED);
         m_ircontext.apply_eval_result(
             [&](BytecodeGenerateContext::EvalResult& result)
             {
-                const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                if (target_storage.has_value())
-                {
-                    auto& [need_box, target] = target_storage.value();
-                    woort_IRValue* const* const target_irvalue =
-                        std::get_if<woort_IRValue*>(&target);
-
-                    if (target_irvalue == nullptr)
-                    {
-                        woort_IRValue* const v = m_ircontext.c().new_value();
-
-                        m_ircontext.c().mov(
-                            v,
-                            node->m_opnum);
-
-                        if (need_box.has_value())
-                            m_ircontext.c().boxdyn(v, need_box.value(), v);
-
-                        m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                    }
-                    else
-                    {
-                        m_ircontext.c().mov(
-                            *target_irvalue, node->m_opnum);
-
-                        if (need_box.has_value())
-                            m_ircontext.c().boxdyn(
-                                *target_irvalue, need_box.value(), *target_irvalue);
-                    }
-                }
-                else
-                {
-                    result.set_result_stack_temp(
-                        m_ircontext, node->m_opnum, node->m_LANG_determined_type.value());
-                }
+                result.deliver(m_ircontext, node->m_opnum, node->m_LANG_determined_type.value());
             }
         );
         return OKAY;
     }
+    // current <operation>= right, for the assignment operators that are not overloaded.
+    static const woort_IRv2Value* apply_assign_operation(
+        IRCompiler& c,
+        ast::AstValueAssign::assign_type assign_type,
+        const woort_IRv2Value* current,
+        const woort_IRv2Value* right)
+    {
+        switch (assign_type)
+        {
+        case ast::AstValueAssign::ADD_ASSIGN:
+            return c.add(current, right);
+        case ast::AstValueAssign::SUBSTRACT_ASSIGN:
+            return c.sub(current, right);
+        case ast::AstValueAssign::MULTIPLY_ASSIGN:
+            return c.mul(current, right);
+        case ast::AstValueAssign::DIVIDE_ASSIGN:
+            return c.div(current, right);
+        case ast::AstValueAssign::MODULO_ASSIGN:
+            return c.mod(current, right);
+        default:
+            wo_error("Unknown operator.");
+            return nullptr;
+        }
+    }
+
     WO_PASS_PROCESSER(AstValueAssign)
     {
         // Variable:
@@ -4791,21 +2976,13 @@ namespace wo
                     return FAILED;
                 }
 
-                auto& storage = assign_value_instance->m_IR_storage.value();
+                const lang_ValueInstance::Storage& storage = assign_value_instance->m_IR_storage.value();
+                lang_TypeInstance* const assign_type = assign_var->m_variable->m_LANG_determined_type.value();
 
                 switch (node->m_assign_type)
                 {
                 case AstValueAssign::ASSIGN:
-                    if (storage.m_type == lang_ValueInstance::Storage::StorageType::STACKOFFSET)
-                        m_ircontext.eval_to_assign(storage.m_stack_slot, node);
-                    else if (storage.m_is_pvalue_indirect)
-                    {
-                        woort_IRValue* const pvalue_assign_temp = m_ircontext.c().new_value();
-                        m_ircontext.eval_to_assign(pvalue_assign_temp, node);
-                    }
-                    else
-                        m_ircontext.eval_to_assign_static(storage.m_static_index, node);
-
+                    m_ircontext.eval_to_assign(storage, assign_type, node);
                     WO_CONTINUE_PROCESS(node->m_right);
                     break;
                 default:
@@ -4815,16 +2992,7 @@ namespace wo
                         // IT'S FXXKING FUNCTION OVERLOAD CALL!
 
                         // We just eval it and assigned it to value.
-                        if (storage.m_type == lang_ValueInstance::Storage::StorageType::STACKOFFSET)
-                            m_ircontext.eval_to_assign(storage.m_stack_slot, node);
-                        else if (storage.m_is_pvalue_indirect)
-                        {
-                            woort_IRValue* const pvalue_assign_temp = m_ircontext.c().new_value();
-                            m_ircontext.eval_to_assign(pvalue_assign_temp, node);
-                        }
-                        else
-                            m_ircontext.eval_to_assign_static(storage.m_static_index, node);
-
+                        m_ircontext.eval_to_assign(storage, assign_type, node);
                         WO_CONTINUE_PROCESS(node->m_LANG_overload_call.value());
                     }
                     else
@@ -4844,13 +3012,14 @@ namespace wo
                 // What ever, we need eval container and index for following operation;
 
                 node->m_LANG_hold_state = AstValueAssign::IR_HOLD_FOR_INDEX_PATTERN_EVAL;
+
                 switch (node->m_assign_type)
                 {
                 case AstValueAssign::ASSIGN:
+                    // Container, index, value: in the order written.
+                    node->m_LANG_hold_state = AstValueAssign::IR_HOLD_TO_APPLY_ASSIGN;
                     m_ircontext.begin_eval_readonly();
                     WO_CONTINUE_PROCESS(node->m_right);
-
-                    node->m_LANG_hold_state = AstValueAssign::IR_HOLD_TO_APPLY_ASSIGN;
 
                     /* FALL THROUGH */
                     [[fallthrough]];
@@ -4882,16 +3051,18 @@ namespace wo
                 wo_assert(!node->m_LANG_overload_call.has_value()
                     || node->m_LANG_overload_call.value()->m_arguments.front() == pattern_index->m_index);
 
-                // ATTENTION: We will do bad things to update index op's container & index by AstValueIROpnum
+                // ATTENTION: The overload call evaluates the index expression again:
+                //  put the values that are already computed in place of the expressions.
+                // The index was evaluated last: it is on top.
                 if (!pattern_index->m_index->m_LANG_fast_index_for_struct.has_value())
                 {
-                    AstValueIROpnum* const index_opnum = new AstValueIROpnum(m_ircontext.get_eval_result());
+                    AstValueIROpnum* const index_opnum = new AstValueIROpnum(m_ircontext.take_eval_result());
                     index_opnum->m_LANG_determined_type = pattern_index->m_index->m_index->m_LANG_determined_type;
                     index_opnum->source_location = pattern_index->m_index->m_index->source_location;
                     pattern_index->m_index->m_index = index_opnum;
                 }
 
-                AstValueIROpnum* const container_opnum = new AstValueIROpnum(m_ircontext.get_eval_result());
+                AstValueIROpnum* const container_opnum = new AstValueIROpnum(m_ircontext.take_eval_result());
                 container_opnum->m_LANG_determined_type = pattern_index->m_index->m_container->m_LANG_determined_type;
                 container_opnum->source_location = pattern_index->m_index->m_container->source_location;
                 pattern_index->m_index->m_container = container_opnum;
@@ -4903,6 +3074,8 @@ namespace wo
                 }
                 else
                 {
+                    // The right side, then the element is read through the index
+                    // node holding the nodes put in place of the expressions.
                     m_ircontext.begin_eval_readonly();
                     WO_CONTINUE_PROCESS(node->m_right);
 
@@ -4915,359 +3088,96 @@ namespace wo
             }
             case AstValueAssign::IR_HOLD_TO_APPLY_ASSIGN:
             {
-                const woort_IRValue* eval_result_for_upper = nullptr;
+                // What the assignment evaluates to; null when it does not.
+                const woort_IRv2Value* eval_result_for_upper = nullptr;
+                IRCompiler& c = m_ircontext.c();
 
                 if (node->m_assign_place->node_type == AstBase::AST_PATTERN_VARIABLE)
                 {
                     AstPatternVariable* assign_var = static_cast<AstPatternVariable*>(node->m_assign_place);
                     lang_ValueInstance* assign_value_instance = assign_var->m_variable->m_LANG_variable_instance.value();
 
-                    const auto& storage = assign_value_instance->m_IR_storage.value();
+                    const lang_ValueInstance::Storage& storage = assign_value_instance->m_IR_storage.value();
+                    lang_TypeInstance* const assign_type = assign_var->m_variable->m_LANG_determined_type.value();
 
-                    switch (node->m_assign_type)
+                    if (node->m_assign_type == AstValueAssign::ASSIGN
+                        || node->m_LANG_overload_call.has_value())
                     {
-                    case AstValueAssign::ASSIGN:
-                        if (storage.m_type == lang_ValueInstance::Storage::StorageType::GLOBAL
-                            && storage.m_is_pvalue_indirect)
-                        {
-                            const woort_IRValue* const rhs_result =
-                                m_ircontext.get_eval_result();
-                            if (!m_ircontext.is_eval_result_just_ignored())
-                                eval_result_for_upper = rhs_result;
+                        // The right side stored its value itself; what it handed
+                        // over is read even when nobody uses it.
+                        eval_result_for_upper = m_ircontext.take_eval_result();
+                    }
+                    else
+                    {
+                        // Do normal assign operate;
+                        const woort_IRv2Value* const right_value_result = m_ircontext.take_eval_result();
 
-                            woort_IRValue* const ptr = m_ircontext.c().new_value();
-                            m_ircontext.c().load(ptr, storage.m_static_index);
-                            m_ircontext.c().storepvalue(ptr, rhs_result);
-                        }
-                        else
-                        {
-                            if (m_ircontext.is_eval_result_just_ignored())
-                                m_ircontext.pop_eval_result();
-                            else
-                                eval_result_for_upper = m_ircontext.get_eval_result();
-                        }
-                        break;
-                    default:
-                        if (node->m_LANG_overload_call.has_value())
-                        {
-                            if (storage.m_type == lang_ValueInstance::Storage::StorageType::GLOBAL
-                                && storage.m_is_pvalue_indirect)
-                            {
-                                const woort_IRValue* const rhs_result =
-                                    m_ircontext.get_eval_result();
-                                if (!m_ircontext.is_eval_result_just_ignored())
-                                    eval_result_for_upper = rhs_result;
+                        const woort_IRv2Value* const current_value =
+                            m_ircontext.load_storage(storage, assign_type);
 
-                                woort_IRValue* const ptr = m_ircontext.c().new_value();
-                                m_ircontext.c().load(ptr, storage.m_static_index);
-                                m_ircontext.c().storepvalue(ptr, rhs_result);
-                            }
-                            else
-                            {
-                                if (m_ircontext.is_eval_result_just_ignored())
-                                    m_ircontext.pop_eval_result();
-                                else
-                                    eval_result_for_upper = m_ircontext.get_eval_result();
-                            }
-                        }
-                        else
-                        {
-                            woort_IRValue* assign_expr_result_opnum;
-                            auto* right_value_result = m_ircontext.get_eval_result();
+                        eval_result_for_upper = apply_assign_operation(
+                            c, node->m_assign_type, current_value, right_value_result);
 
-                            // Do normal assign operate;
-                            woort_IRValue* pvalue_ptr = nullptr;
-                            if (storage.m_type == lang_ValueInstance::Storage::StorageType::GLOBAL)
-                            {
-                                if (storage.m_is_pvalue_indirect)
-                                {
-                                    pvalue_ptr = m_ircontext.c().new_value();
-                                    m_ircontext.c().load(pvalue_ptr, storage.m_static_index);
-                                    assign_expr_result_opnum = m_ircontext.c().new_value();
-                                    m_ircontext.c().loadpvalue(assign_expr_result_opnum, pvalue_ptr);
-                                }
-                                else
-                                {
-                                    assign_expr_result_opnum = m_ircontext.c().new_value();
-                                    m_ircontext.c().load(assign_expr_result_opnum, storage.m_static_index);
-                                }
-                            }
-                            else
-                            {
-                                assign_expr_result_opnum = storage.m_stack_slot;
-                            }
-
-                            lang_TypeInstance* assign_type_instance =
-                                assign_var->m_variable->m_LANG_determined_type.value();
-                            auto* determined_assign_type =
-                                assign_type_instance->get_determined_type().value();
-
-                            using binary_op_t = void (IRCompiler::*)(
-                                woort_IRValue*, const woort_IRValue*, const woort_IRValue*);
-
-                            binary_op_t binary_op;
-
-                            switch (node->m_assign_type)
-                            {
-                            case AstValueAssign::ADD_ASSIGN:
-                                switch (determined_assign_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                case lang_TypeInstance::DeterminedType::HANDLE:
-                                    binary_op = &IRCompiler::addi;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    binary_op = &IRCompiler::addr;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::STRING:
-                                    binary_op = &IRCompiler::adds;
-                                    break;
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-                                break;
-                            case AstValueAssign::SUBSTRACT_ASSIGN:
-                                switch (determined_assign_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                case lang_TypeInstance::DeterminedType::HANDLE:
-                                    binary_op = &IRCompiler::subi;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    binary_op = &IRCompiler::subr;
-                                    break;
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-                                break;
-                            case AstValueAssign::MULTIPLY_ASSIGN:
-                                switch (determined_assign_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                    binary_op = &IRCompiler::muli;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    binary_op = &IRCompiler::mulr;
-                                    break;
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-                                break;
-                            case AstValueAssign::DIVIDE_ASSIGN:
-                                switch (determined_assign_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                    binary_op = &IRCompiler::divi;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    binary_op = &IRCompiler::divr;
-                                    break;
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-                                break;
-                            case AstValueAssign::MODULO_ASSIGN:
-                                switch (determined_assign_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                    binary_op = &IRCompiler::modi;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    binary_op = &IRCompiler::modr;
-                                    break;
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-                                break;
-                            default:
-                                wo_error("Unknown operator.");
-                                break;
-                            }
-
-                            if (binary_op == &IRCompiler::divi || binary_op == &IRCompiler::modi)
-                            {
-                                check_and_generate_check_ir_for_divi_and_modi(
-                                    m_ircontext,
-                                    std::nullopt,
-                                    node->m_right,
-                                    assign_expr_result_opnum,
-                                    right_value_result);
-                            }
-                            (m_ircontext.c().*binary_op)(
-                                assign_expr_result_opnum,
-                                assign_expr_result_opnum,
-                                right_value_result);
-
-                            if (storage.m_type == lang_ValueInstance::Storage::StorageType::GLOBAL)
-                            {
-                                // Write back.
-                                if (pvalue_ptr != nullptr)
-                                    m_ircontext.c().storepvalue(pvalue_ptr, assign_expr_result_opnum);
-                                else
-                                    m_ircontext.c().store(storage.m_static_index, assign_expr_result_opnum);
-                            }
-
-                            eval_result_for_upper = assign_expr_result_opnum;
-                        }
-                        break;
+                        // Write back.
+                        m_ircontext.store_storage(storage, eval_result_for_upper);
                     }
                 }
                 else
                 {
-                    // ATTENTION: Here still 2(or 1) temporary reg stores in AstValueIROpnum need to be free manually.
-                    wo_assert(node->m_assign_place->node_type == AstBase::AST_PATTERN_INDEX);
                     AstPatternIndex* pattern_index = static_cast<AstPatternIndex*>(node->m_assign_place);
 
-                    lang_TypeInstance* assign_type_instance = pattern_index->m_index->m_LANG_determined_type.value();
-                    auto* determined_assign_type = assign_type_instance->get_determined_type().value();
+                    lang_TypeInstance* const assign_type_instance =
+                        pattern_index->m_index->m_LANG_determined_type.value();
 
-                    lang_TypeInstance* container_type_instance =
-                        pattern_index->m_index->m_container->m_LANG_determined_type.value();
+                    auto* const determined_container_type =
+                        pattern_index->m_index->m_container->m_LANG_determined_type.value()
+                            ->get_determined_type().value();
 
-                    auto* determined_container_type = container_type_instance->get_determined_type().value();
+                    const woort_IRv2Value* container_opnum;
+                    const woort_IRv2Value* index_opnum = nullptr;
 
-                    const woort_IRValue* container_opnum;
-                    const woort_IRValue* index_opnum;
-
-                    switch (node->m_assign_type)
+                    if (node->m_assign_type == AstValueAssign::ASSIGN)
                     {
-                    case AstValueAssign::ASSIGN:
-                    {
-                        eval_result_for_upper = m_ircontext.get_eval_result();
+                        // Container, index, value: the value is the last one, on top.
+                        eval_result_for_upper = m_ircontext.take_eval_result();
 
                         if (!pattern_index->m_index->m_LANG_fast_index_for_struct.has_value())
-                            index_opnum = m_ircontext.get_eval_result();
+                            index_opnum = m_ircontext.take_eval_result();
 
-                        container_opnum = m_ircontext.get_eval_result();
-                        break;
+                        container_opnum = m_ircontext.take_eval_result();
                     }
-                    default:
+                    else
                     {
+                        // The container and the index were evaluated before the
+                        // rest, as nodes holding the values in place of the expressions.
                         container_opnum = static_cast<AstValueIROpnum*>(
                             pattern_index->m_index->m_container)->m_opnum;
+
                         if (!pattern_index->m_index->m_LANG_fast_index_for_struct.has_value())
                             index_opnum = static_cast<AstValueIROpnum*>(
                                 pattern_index->m_index->m_index)->m_opnum;
+                    }
 
+                    // A member is addressed by its field offset, which needs no expression.
+                    if (pattern_index->m_index->m_LANG_fast_index_for_struct.has_value())
+                    {
+                        index_opnum = c.const_int(
+                            (woort_Int)pattern_index->m_index->m_LANG_fast_index_for_struct.value());
+                    }
+
+                    if (node->m_assign_type != AstValueAssign::ASSIGN)
+                    {
                         if (node->m_LANG_overload_call.has_value())
-                            eval_result_for_upper = m_ircontext.get_eval_result();
+                            eval_result_for_upper = m_ircontext.take_eval_result();
                         else
                         {
-                            auto* const right_value_result = m_ircontext.get_eval_result();
-                            const woort_IRValue* const assign_expr_result_opnum = m_ircontext.get_eval_result();
+                            // The right side, then the current element, which is on top.
+                            const woort_IRv2Value* const right_value_result = m_ircontext.take_eval_result();
+                            const woort_IRv2Value* const current_value = m_ircontext.take_eval_result();
 
-                            using binary_op_t = void (IRCompiler::*)(
-                                woort_IRValue*, const woort_IRValue*, const woort_IRValue*);
-
-                            binary_op_t binary_op;
-
-                            switch (node->m_assign_type)
-                            {
-                            case AstValueAssign::ADD_ASSIGN:
-                                switch (determined_assign_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                case lang_TypeInstance::DeterminedType::HANDLE:
-                                    binary_op = &IRCompiler::addi;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    binary_op = &IRCompiler::addr;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::STRING:
-                                    binary_op = &IRCompiler::adds;
-                                    break;
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-                                break;
-                            case AstValueAssign::SUBSTRACT_ASSIGN:
-                                switch (determined_assign_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                case lang_TypeInstance::DeterminedType::HANDLE:
-                                    binary_op = &IRCompiler::subi;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    binary_op = &IRCompiler::subr;
-                                    break;
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-                                break;
-                            case AstValueAssign::MULTIPLY_ASSIGN:
-                                switch (determined_assign_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                    binary_op = &IRCompiler::muli;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    binary_op = &IRCompiler::mulr;
-                                    break;
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-                                break;
-                            case AstValueAssign::DIVIDE_ASSIGN:
-                                switch (determined_assign_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                    binary_op = &IRCompiler::divi;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    binary_op = &IRCompiler::divr;
-                                    break;
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-                                break;
-                            case AstValueAssign::MODULO_ASSIGN:
-                                switch (determined_assign_type->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::INTEGER:
-                                    binary_op = &IRCompiler::modi;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::REAL:
-                                    binary_op = &IRCompiler::modr;
-                                    break;
-                                default:
-                                    wo_error("Unknown type.");
-                                    break;
-                                }
-                                break;
-                            default:
-                                wo_error("Unknown operator.");
-                                break;
-                            }
-
-                            woort_IRValue* const v = m_ircontext.c().new_value();
-
-                            if (binary_op == &IRCompiler::divi || binary_op == &IRCompiler::modi)
-                            {
-                                check_and_generate_check_ir_for_divi_and_modi(
-                                    m_ircontext,
-                                    std::nullopt,
-                                    node->m_right,
-                                    assign_expr_result_opnum,
-                                    right_value_result);
-                            }
-                            (m_ircontext.c().*binary_op)(
-                                v,
-                                assign_expr_result_opnum,
-                                right_value_result);
-
-                            eval_result_for_upper = v;
+                            eval_result_for_upper = apply_assign_operation(
+                                c, node->m_assign_type, current_value, right_value_result);
                         }
-                        break;
-                    }
                     }
 
                     /////////////////////// EVAL FINISHED ///////////////////////
@@ -5276,247 +3186,26 @@ namespace wo
                     {
                     case lang_TypeInstance::DeterminedType::ARRAY:
                     case lang_TypeInstance::DeterminedType::VECTOR:
-                    case lang_TypeInstance::DeterminedType::DICTIONARY:
-                    case lang_TypeInstance::DeterminedType::MAPPING:
-                    {
-                        using stdx_operate_t = void (IRCompiler::*)(
-                            const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-
-                        stdx_operate_t stdx_operate = nullptr;
-
                         // NOTE: index_opnum must be valid, check m_LANG_fast_index_for_struct to make sure it.
                         //  if m_LANG_fast_index_for_struct should be nullopt here.
-                        wo_assert(!pattern_index->m_index->m_LANG_fast_index_for_struct.has_value());
-
-                        if (determined_container_type->m_base_type == lang_TypeInstance::DeterminedType::DICTIONARY)
-                        {
-                            switch (
-                                /* Result type. */
-                                pattern_index->m_index->m_LANG_determined_type.value()->
-                                get_determined_type().value()->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                            case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                switch (
-                                    /* Index key type. */
-                                    pattern_index->m_index->m_index->m_LANG_determined_type.value()->
-                                    get_determined_type().value()->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                                case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                    stdx_operate = &IRCompiler::stiddictii;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                    stdx_operate = &IRCompiler::stiddictri;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                    stdx_operate = &IRCompiler::stiddictbi;
-                                    break;
-                                default:
-                                    stdx_operate = &IRCompiler::stiddictxi;
-                                    break;
-                                }
-                                break;
-                            case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                switch (
-                                    /* Index key type. */
-                                    pattern_index->m_index->m_index->m_LANG_determined_type.value()->
-                                    get_determined_type().value()->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                                case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                    stdx_operate = &IRCompiler::stiddictir;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                    stdx_operate = &IRCompiler::stiddictrr;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                    stdx_operate = &IRCompiler::stiddictbr;
-                                    break;
-                                default:
-                                    stdx_operate = &IRCompiler::stiddictxr;
-                                    break;
-                                }
-                                break;
-                            case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                switch (
-                                    /* Index key type. */
-                                    pattern_index->m_index->m_index->m_LANG_determined_type.value()->
-                                    get_determined_type().value()->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                                case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                    stdx_operate = &IRCompiler::stiddictib;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                    stdx_operate = &IRCompiler::stiddictrb;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                    stdx_operate = &IRCompiler::stiddictbb;
-                                    break;
-                                default:
-                                    stdx_operate = &IRCompiler::stiddictxb;
-                                    break;
-                                }
-                                break;
-                            default:
-                                switch (
-                                    /* Index key type. */
-                                    pattern_index->m_index->m_index->m_LANG_determined_type.value()->
-                                    get_determined_type().value()->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                                case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                    stdx_operate = &IRCompiler::stiddictix;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                    stdx_operate = &IRCompiler::stiddictrx;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                    stdx_operate = &IRCompiler::stiddictbx;
-                                    break;
-                                default:
-                                    stdx_operate = &IRCompiler::stiddictxx;
-                                    break;
-                                }
-                                break;
-                            }
-                        }
-                        else if (determined_container_type->m_base_type == lang_TypeInstance::DeterminedType::MAPPING)
-                        {
-                            switch (
-                                /* Result type. */
-                                pattern_index->m_index->m_LANG_determined_type.value()->
-                                get_determined_type().value()->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                            case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                switch (
-                                    /* Index key type. */
-                                    pattern_index->m_index->m_index->m_LANG_determined_type.value()->
-                                    get_determined_type().value()->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                                case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                    stdx_operate = &IRCompiler::stidmapii;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                    stdx_operate = &IRCompiler::stidmapri;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                    stdx_operate = &IRCompiler::stidmapbi;
-                                    break;
-                                default:
-                                    stdx_operate = &IRCompiler::stidmapxi;
-                                    break;
-                                }
-                                break;
-                            case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                switch (
-                                    /* Index key type. */
-                                    pattern_index->m_index->m_index->m_LANG_determined_type.value()->
-                                    get_determined_type().value()->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                                case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                    stdx_operate = &IRCompiler::stidmapir;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                    stdx_operate = &IRCompiler::stidmaprr;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                    stdx_operate = &IRCompiler::stidmapbr;
-                                    break;
-                                default:
-                                    stdx_operate = &IRCompiler::stidmapxr;
-                                    break;
-                                }
-                                break;
-                            case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                switch (
-                                    /* Index key type. */
-                                    pattern_index->m_index->m_index->m_LANG_determined_type.value()->
-                                    get_determined_type().value()->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                                case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                    stdx_operate = &IRCompiler::stidmapib;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                    stdx_operate = &IRCompiler::stidmaprb;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                    stdx_operate = &IRCompiler::stidmapbb;
-                                    break;
-                                default:
-                                    stdx_operate = &IRCompiler::stidmapxb;
-                                    break;
-                                }
-                                break;
-                            default:
-                                switch (
-                                    /* Index key type. */
-                                    pattern_index->m_index->m_index->m_LANG_determined_type.value()->
-                                    get_determined_type().value()->m_base_type)
-                                {
-                                case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                                case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                    stdx_operate = &IRCompiler::stidmapix;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                    stdx_operate = &IRCompiler::stidmaprx;
-                                    break;
-                                case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                    stdx_operate = &IRCompiler::stidmapbx;
-                                    break;
-                                default:
-                                    stdx_operate = &IRCompiler::stidmapxx;
-                                    break;
-                                }
-                                break;
-                            }
-                        }
-                        else
-                        {
-                            switch (
-                                /* Result type. */
-                                pattern_index->m_index->m_LANG_determined_type.value()->
-                                get_determined_type().value()->m_base_type)
-                            {
-                            case lang_TypeInstance::DeterminedType::base_type::INTEGER:
-                            case lang_TypeInstance::DeterminedType::base_type::HANDLE:
-                                stdx_operate = &IRCompiler::stidveci;
-                                break;
-                            case lang_TypeInstance::DeterminedType::base_type::REAL:
-                                stdx_operate = &IRCompiler::stidvecr;
-                                break;
-                            case lang_TypeInstance::DeterminedType::base_type::BOOLEAN:
-                                stdx_operate = &IRCompiler::stidvecb;
-                                break;
-                            default:
-                                stdx_operate = &IRCompiler::stidvecx;
-                                break;
-                            }
-                        }
-
-                        wo_assert(stdx_operate != nullptr);
-
-                        (m_ircontext.c().*stdx_operate)(
-                            container_opnum,
-                            index_opnum,
-                            eval_result_for_upper);
-
+                        c.set(container_opnum, index_opnum, eval_result_for_upper);
                         break;
-                    }
+
+                    case lang_TypeInstance::DeterminedType::DICTIONARY:
+                        // The key has to exist.
+                        c.set(container_opnum, index_opnum, eval_result_for_upper);
+                        break;
+
+                    case lang_TypeInstance::DeterminedType::MAPPING:
+                        // A missing key is inserted.
+                        c.set_or_insert(container_opnum, index_opnum, eval_result_for_upper);
+                        break;
+
                     case lang_TypeInstance::DeterminedType::STRUCT:
                     case lang_TypeInstance::DeterminedType::TUPLE:
-                    {
-                        m_ircontext.c().stidstruct(
-                            container_opnum,
-                            (uint32_t)pattern_index->m_index->m_LANG_fast_index_for_struct.value(),
-                            eval_result_for_upper);
+                        c.set(container_opnum, index_opnum, eval_result_for_upper);
                         break;
-                    }
+
                     default:
                         wo_error("Unknown type.");
                         break;
@@ -5526,50 +3215,13 @@ namespace wo
                 m_ircontext.apply_eval_result(
                     [&](BytecodeGenerateContext::EvalResult& result)
                     {
-                        const auto& target_storage = result.get_assign_target(node->m_LANG_determined_type.value());
-                        if (target_storage.has_value())
+                        if (node->m_valued_assign)
                         {
-                            if (node->m_valued_assign)
-                            {
-                                auto& [need_box, target] = target_storage.value();
-                                woort_IRValue* const* const target_irvalue =
-                                    std::get_if<woort_IRValue*>(&target);
-
-                                if (target_irvalue == nullptr)
-                                {
-                                    woort_IRValue* const v = m_ircontext.c().new_value();
-
-                                    if (need_box.has_value())
-                                        m_ircontext.c().boxdyn(v, need_box.value(), eval_result_for_upper);
-                                    else
-                                        m_ircontext.c().mov(v, eval_result_for_upper);
-
-                                    m_ircontext.c().store(std::get<woort_IRStaticIndex>(target), v);
-                                }
-                                else
-                                {
-                                    if (need_box.has_value())
-                                        m_ircontext.c().boxdyn(
-                                            *target_irvalue, need_box.value(), eval_result_for_upper);
-                                    else
-                                        m_ircontext.c().mov(*target_irvalue, eval_result_for_upper);
-                                }
-                            }
-                            else
-                                // No valued return, junk it.
-                                ;
+                            result.deliver(m_ircontext, eval_result_for_upper, node->m_LANG_determined_type.value());
                         }
                         else
-                        {
-                            if (node->m_valued_assign)
-                            {
-                                result.set_result_stack_temp(
-                                    m_ircontext, eval_result_for_upper, node->m_LANG_determined_type.value());
-                            }
-                            else
-                                // Give a junk value.
-                                result.set_result_junk(m_ircontext);
-                        }
+                            // No valued return, junk it: give a junk value.
+                            result.deliver(m_ircontext, nullptr, node->m_LANG_determined_type.value());
                     }
                 );
                 break;
@@ -5630,57 +3282,14 @@ namespace wo
             return true;
         }
 
-        bool pvalue_boxing = false;
-        if (template_value_instance->m_symbol->m_is_global
-            || template_value_instance->m_symbol->is_declared_as_static())
-        {
-            const woort_IRStaticIndex static_storage =
-                m_ircontext.c().alloc_static();
-
-            const bool use_pvalue = m_repl_context.has_value()
-                && m_repl_context.value()->m_pvalue_indirect_for_mutable_statics
-                && template_value_instance->m_mutable;
-
-            template_value_instance->m_IR_storage.emplace(
-                lang_ValueInstance::Storage(static_storage, use_pvalue));
-
-            m_ircontext.c().record_static_var(
-                template_value_instance->m_symbol->m_name->c_str(), static_storage);
-
-            if (use_pvalue)
-            {
-                pvalue_boxing = true;
-                m_ircontext.begin_eval_readonly();
-            }
-            else
-                m_ircontext.eval_to_assign_static(static_storage, template_instance->m_ast);
-        }
-        else
-        {
-            woort_IRValue* const stack_storage = m_ircontext.c().new_value();
-
-            template_value_instance->m_IR_storage.emplace(
-                lang_ValueInstance::Storage(stack_storage));
-
-            m_ircontext.c().record_local_var(
-                template_value_instance->m_symbol->m_name->c_str(), stack_storage);
-
-            m_ircontext.eval_to_assign(stack_storage, template_instance->m_ast);
-        }
+        const bool pvalue_boxing = begin_variable_init(
+            template_value_instance,
+            static_cast<ast::AstBase*>(template_instance->m_ast));
 
         if (!pass_final_value(lex, static_cast<AstValueBase*>(template_instance->m_ast)))
             return false;
 
-        if (pvalue_boxing)
-        {
-            const woort_IRValue* const init_val = m_ircontext.get_eval_result();
-            woort_IRValue* const box = m_ircontext.c().new_value();
-            m_ircontext.c().mkpvalue(box, init_val);
-            m_ircontext.c().store(
-                template_value_instance->m_IR_storage.value().m_static_index, box);
-        }
-        else
-            m_ircontext.pop_eval_result();
+        end_variable_init(template_value_instance, pvalue_boxing);
 
         return true;
     }
@@ -5747,36 +3356,9 @@ namespace wo
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    const auto& asigned_target = result.get_assign_target(ast_value->m_LANG_determined_type.value());
-                    if (asigned_target.has_value())
-                    {
-                        const auto& [need_box, target] = asigned_target.value();
-
-                        woort_IRValue* const* const target_irvalue =
-                            std::get_if<woort_IRValue*>(&target);
-
-                        if (target_irvalue == nullptr)
-                        {
-                            // Assigned to static.
-                            m_ircontext.c().store(
-                                std::get<woort_IRStaticIndex>(target),
-                                need_box
-                                ? m_ircontext.c().load_imm_box_const(constant_value)
-                                : m_ircontext.c().load_imm_const(constant_value));
-                        }
-                        else
-                        {
-                            m_ircontext.c().mov(
-                                *target_irvalue,
-                                need_box
-                                ? m_ircontext.c().load_imm_box_const(constant_value)
-                                : m_ircontext.c().load_imm_const(constant_value));
-                        }
-                    }
-                    else
-                    {
-                        result.set_result_const(m_ircontext, constant_value);
-                    }
+                    result.deliver(m_ircontext,
+                        this->constant_value(constant_value),
+                        ast_value->m_LANG_determined_type.value());
                 });
             return OKAY;
         }

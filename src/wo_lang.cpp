@@ -571,9 +571,18 @@ namespace wo
         return true;
     }
 
-    lang_ValueInstance::Storage::Storage(woort_IRValue* stack_slot)
-        : m_type(STACKOFFSET)
-        , m_stack_slot(stack_slot)
+    lang_ValueInstance::Storage::Storage()
+        : m_type(VALUE)
+    {
+    }
+    lang_ValueInstance::Storage::Storage(const woort_IRv2Value* value)
+        : m_type(VALUE)
+        , m_value(value)
+    {
+    }
+    lang_ValueInstance::Storage::Storage(woort_IRv2Variable* variable)
+        : m_type(VARIABLE)
+        , m_variable(variable)
     {
     }
     lang_ValueInstance::Storage::Storage(woort_IRStaticIndex static_index, bool is_pvalue_indirect)
@@ -1276,16 +1285,12 @@ namespace wo
 
                 if (!m_ircontext.m_eval_result_storage_target.empty())
                 {
-                    switch (m_ircontext.m_eval_result_storage_target.top().m_request)
+                    // A request that reads no result is consumed by the node without leaving one.
+                    const auto& request = m_ircontext.m_eval_result_storage_target.top().m_request;
+                    if (request == BytecodeGenerateContext::EvalResult::Request::IGNORE_RESULT
+                        || request == BytecodeGenerateContext::EvalResult::Request::EXECUTE_ACTION_BUT_IGNORE_RESULT)
                     {
-                    case BytecodeGenerateContext::EvalResult::Request::PUSH_RESULT_AND_IGNORE:
-                    case BytecodeGenerateContext::EvalResult::Request::PUSH_BOXED_RESULT_AND_IGNORE:
-                    case BytecodeGenerateContext::EvalResult::Request::IGNORE_RESULT:
-                    case BytecodeGenerateContext::EvalResult::Request::EXECUTE_ACTION_BUT_IGNORE_RESULT:
                         --top_state.m_debug_ir_eval_content;
-                        break;
-                    default:
-                        break;
                     }
                 }
             }
@@ -1518,43 +1523,35 @@ namespace wo
 
         // Final process, generate bytecode.
         // NOTE: After 1.15. we will create a entry function for init job.
-        woort_IRFunction* entry_function = m_ircontext.c().push_function(0, 0);
-        woort_IRFunction_set_name(entry_function, WOORT_DEFAULT_ENTRY);
-        m_ircontext.c().set_entry_function(entry_function);
+        IRCompiler& c = m_ircontext.c();
+        woort_IRv2Function* const entry_function =
+            c.new_function(WOORT_DEFAULT_ENTRY, {}, false, {}, WOORT_IRv2_TYPE_INT);
+        c.push_function(entry_function);
+        c.set_entry(entry_function);
 
         // NOTE: Donot need to generate entry recheck code for REPL program.
+        IRLabel* label_bad_entry = nullptr;
         if (!m_repl_context.has_value())
         {
-            // Entry function cannot be invoked twice, check it.
-            woort_IRLabel* label_bad_entry = m_ircontext.c().new_label();
-            woort_IRLabel* label_entry_body = m_ircontext.c().new_label();
-
-            woort_IRStaticIndex entry_function_global_init_flag =
-                m_ircontext.c().alloc_static();
-
             /*
             _entry:
-                jifinited   _bad_entry if ALOAD init_flag != 0
-                jfwd        _entry_body
-            _bad_entry:
-                panic       ""
-            _entry_body:
+                once        _bad_entry   if ALOAD init_flag != 0
+                astore      init_flag = 2
                 ...
                 retvc       0
+            _bad_entry:
+                panic       ""
+                retvc       0
             */
-            m_ircontext.c().jifinited(entry_function_global_init_flag, label_bad_entry);
-            m_ircontext.c().jmp(label_entry_body);
-            // Bad init:
-            m_ircontext.c().bind(label_bad_entry);
-            m_ircontext.c().panic(
-                m_ircontext.c().load_imm_string(
-                    wo::wstring_pool::get_pstr("")));
+            woort_IRv2Global* const entry_function_global_init_flag =
+                c.global(WOORT_IRv2_TYPE_INT, nullptr);
 
-            // Entry body:
-            m_ircontext.c().bind(label_entry_body);
-            m_ircontext.c().astore(
-                entry_function_global_init_flag,
-                m_ircontext.c().load_imm_int(2));
+            label_bad_entry = c.new_label();
+
+            // The first entry claims the initialization and stores 2; a later one
+            // waits for that and ends up in the bad entry.
+            c.once(entry_function_global_init_flag, label_bad_entry);
+            c.astore(entry_function_global_init_flag, c.const_int(2));
         }
 
         // Pre-passir sweep (REPL only): allocate IR storage and emit
@@ -1587,8 +1584,15 @@ namespace wo
         if (!anylize_pass(lex, root, &LangContext::pass_final_A_process_bytecode_generation, true))
             return compile_result::PROCESS_FAILED_BUT_PASS_1_OK;
 
-        m_ircontext.c().ret(m_ircontext.c().load_imm_int(0));
-        m_ircontext.c().pop_function();
+        c.ret(c.const_int(0));
+
+        if (label_bad_entry != nullptr)
+        {
+            c.bind(label_bad_entry);
+            c.panic(c.const_string(""));
+        }
+
+        c.pop_function();
 
         bool has_deferred_compile_error = false;
 
@@ -1615,16 +1619,13 @@ namespace wo
                 }
 
                 // REPL: do not re-emit script functions compiled in a prior
-                // eval. Their bytecode already lives in a prior CodeEnv; calls
-                // reach them via FAR-CALL closures built from the recorded
-                // bytecode address (see IRCompiler::commit). Clearing the
-                // stale IR function pointer signals commit() to use the prior
-                // bytecode instead of querying this CodeEnv.
+                // eval. Their bytecode already lives in a prior CodeEnv; a use of
+                // them goes through a closure built from the recorded bytecode
+                // address (see LangContext::function_value()).
                 if (m_repl_context.has_value()
                     && m_repl_context.value()->m_prior_function_bytecode.find(eval_function)
                         != m_repl_context.value()->m_prior_function_bytecode.end())
                 {
-                    eval_function->m_IR_function_MUST_BE_CLEAR_FOR_REPL.reset();
                     continue;
                 }
 
@@ -1635,6 +1636,12 @@ namespace wo
                     has_deferred_compile_error = true;
                     continue;
                 }
+
+                // Script function: its body goes into the function that calls and
+                // closures already refer to.
+                woort_IRv2Function* const ir_function = ir_function_of(eval_function);
+                if (ir_function == nullptr)
+                    return compile_result::PROCESS_FAILED_BUT_PASS_1_OK;
 
                 if (eval_function->m_LANG_value_instance_to_update.has_value())
                 {
@@ -1647,43 +1654,32 @@ namespace wo
                         if (declare_attribute->m_external.has_value()
                             && declare_attribute->m_external.value() == ast::AstDeclareAttribue::external_attrib::EXTERNAL)
                         {
-                            m_ircontext.c().register_extern_symbols(
-                                get_function_name(eval_function), m_ircontext.c().imm_closure(eval_function));
+                            c.export_function(ir_function, get_function_name(eval_function));
                         }
                     }
                 }
 
-                // Script function, generate codes for it.
-                eval_function->m_IR_function_MUST_BE_CLEAR_FOR_REPL.emplace(
-                    m_ircontext.c().push_function(
-                        (uint32_t)eval_function->m_parameters.size() + (eval_function->m_is_variadic ? 1 : 0),
-                        (uint32_t)eval_function->m_LANG_captured_context.m_captured_variables.size()));
+                c.push_function(ir_function);
 
                 if (m_repl_context.has_value())
                     m_repl_context.value()->emit_script_func(eval_function);
-
-                woort_IRFunction_set_name(
-                    eval_function->m_IR_function_MUST_BE_CLEAR_FOR_REPL.value(),
-                    get_function_name(eval_function));
 
                 // Update captured variable / param's storage.
                 uint32_t argument_place = 0;
                 for (auto& [_useless, captured_variable_instance] :
                     eval_function->m_LANG_captured_context.m_captured_variables)
                 {
-                    woort_IRValue* const captured_irv =
-                        const_cast<woort_IRValue*>(m_ircontext.c().captured(argument_place));
+                    (void)_useless;
+
+                    const woort_IRv2Value* const captured_value = c.capture(argument_place);
 
                     captured_variable_instance.m_instance->m_IR_storage.emplace(
-                        lang_ValueInstance::Storage(captured_irv));
-
-                    m_ircontext.c().record_local_var(
-                        captured_variable_instance.m_instance->m_symbol->m_name->c_str(),
-                        captured_irv);
+                        lang_ValueInstance::Storage(captured_value));
 
                     ++argument_place;
                 }
-                argument_place = eval_function->m_is_variadic ? 1 : 0;
+
+                argument_place = 0;
                 for (auto* param_decls : eval_function->m_parameters)
                 {
                     if (param_decls->m_pattern->node_type == ast::AstBase::AST_PATTERN_SINGLE)
@@ -1698,14 +1694,10 @@ namespace wo
                         lang_Symbol* symbol = pattern_single->m_LANG_declared_symbol.value();
 
                         wo_assert(!symbol->m_is_template && symbol->m_symbol_kind == lang_Symbol::kind::VARIABLE);
-                        woort_IRValue* const arg_irv =
-                            const_cast<woort_IRValue*>(m_ircontext.c().argument(argument_place));
+                        const woort_IRv2Value* const param_value = c.param(argument_place);
 
                         symbol->m_value_instance->m_IR_storage.emplace(
-                            lang_ValueInstance::Storage(arg_irv));
-
-                        m_ircontext.c().record_local_var(
-                            symbol->m_name->c_str(), arg_irv);
+                            lang_ValueInstance::Storage(param_value));
                     }
                     else
                     {
@@ -1713,7 +1705,7 @@ namespace wo
                         update_pattern_storage_and_code_gen_passir(
                             lex,
                             param_decls->m_pattern,
-                            m_ircontext.c().argument(argument_place),
+                            c.param(argument_place),
                             std::nullopt);
                     }
 
@@ -1729,17 +1721,153 @@ namespace wo
                     return compile_result::PROCESS_FAILED_BUT_PASS_1_OK;
                 }
 
-                // Generate ret if function donot end with return.
-                if (!eval_function->m_LANG_function_body_end_with_return_flag_for_IR)
-                    m_ircontext.c().ret_void();
+                // Generate ret if function donot end with return. One that returns a
+                // value ends in every path that reaches the end (pass 1 saw to it):
+                // what is left of the block is unreachable and needs no terminator.
+                if (!eval_function->m_LANG_function_body_end_with_return_flag_for_IR
+                    && convert_lang_type_to_irv2(eval_function->m_LANG_determined_return_type.value())
+                        == WOORT_IRv2_TYPE_VOID)
+                {
+                    c.ret(nullptr);
+                }
 
-                m_ircontext.c().pop_function();
+                c.pop_function();
             }
         }
 
         return has_deferred_compile_error
             ? compile_result::PROCESS_FAILED_BUT_PASS_1_OK
             : compile_result::PROCESS_OK;
+    }
+
+    woort_IRv2Function* LangContext::ir_function_of(ast::AstValueFunction* func)
+    {
+        // An extern function is called through a native function, not through IRv2.
+        if (func->m_LANG_extern_information.has_value())
+            return nullptr;
+
+        // A function of a prior eval has its bytecode in a prior CodeEnv.
+        if (m_repl_context.has_value()
+            && m_repl_context.value()->m_prior_function_bytecode.find(func)
+                != m_repl_context.value()->m_prior_function_bytecode.end())
+        {
+            return nullptr;
+        }
+
+        if (woort_IRv2Function* const found = m_ircontext.c().find_function(func))
+            return found;
+
+        // The signature, as pass 1 determined it. The count argument of a variadic
+        // function is not a parameter: IRv2 adds it.
+        std::vector<woort_IRv2Type> param_types;
+        for (const ast::AstFunctionParameterDeclare* const param_decls : func->m_parameters)
+        {
+            param_types.push_back(convert_lang_type_to_irv2_slot(
+                param_decls->m_type.value()->m_LANG_determined_type.value()));
+        }
+
+        std::vector<woort_IRv2Type> captured_types;
+        for (const auto& [_useless, captured_variable_instance] :
+            func->m_LANG_captured_context.m_captured_variables)
+        {
+            (void)_useless;
+
+            captured_types.push_back(convert_lang_type_to_irv2_slot(
+                captured_variable_instance.m_instance->m_determined_type.value()));
+        }
+
+        woort_IRv2Function* const result = m_ircontext.c().new_function(
+            get_function_name(func),
+            param_types,
+            func->m_is_variadic,
+            captured_types,
+            convert_lang_type_to_irv2(func->m_LANG_determined_return_type.value()));
+
+        if (result != nullptr)
+            m_ircontext.c().add_function(func, result);
+
+        return result;
+    }
+
+    LangContext::ExternFunction LangContext::resolve_extern_function(ast::AstValueFunction* func)
+    {
+        wo_assert(func->m_LANG_extern_information.has_value());
+
+        ast::AstExternInformation* const extern_information =
+            func->m_LANG_extern_information.value();
+
+        wo_assert(extern_information->m_IR_externed_function_MUST_BE_CLEAR_FOR_REPL.has_value());
+
+        return ExternFunction{
+            extern_information->m_IR_externed_function_MUST_BE_CLEAR_FOR_REPL.value(),
+            extern_information->m_extern_from_library.has_value()
+                ? extern_information->m_extern_from_library.value()->m_evaled_const_value.value().value_pstring()->c_str()
+                : "woolang",
+            extern_information->m_extern_symbol->m_evaled_const_value.value().value_pstring()->c_str(),
+        };
+    }
+
+    const woort_IRv2Value* LangContext::function_value(ast::AstValueFunction* func)
+    {
+        if (func->m_LANG_extern_information.has_value())
+        {
+            const ExternFunction extern_function = resolve_extern_function(func);
+            return m_ircontext.c().extern_closure(
+                extern_function.m_function, extern_function.m_library_name, extern_function.m_symbol_name);
+        }
+
+        if (m_repl_context.has_value())
+        {
+            const auto prior = m_repl_context.value()->m_prior_function_bytecode.find(func);
+            if (prior != m_repl_context.value()->m_prior_function_bytecode.end())
+                return m_ircontext.c().prior_function(prior->second);
+        }
+
+        wo_assert(func->m_LANG_captured_context.m_captured_variables.empty());
+
+        woort_IRv2Function* const ir_function = ir_function_of(func);
+        if (ir_function == nullptr)
+            return nullptr;
+
+        return m_ircontext.c().const_closure(ir_function);
+    }
+
+    const woort_IRv2Value* LangContext::constant_value(const ast::ConstantValue& constant)
+    {
+        switch (constant.m_type)
+        {
+        case ast::ConstantValue::Type::FUNCTION:
+            return function_value(constant.value_function());
+
+        case ast::ConstantValue::Type::STRUCT:
+        {
+            // A constant tuple may hold functions among its fields. The closure of
+            // an extern function or of a function of a prior eval lives in a slot
+            // that is written after finish(), too late for a constant struct: a
+            // tuple with such a field is built where it is used.
+            auto& struct_data = constant.value_struct();
+            std::vector<const woort_IRv2Value*> fields;
+            fields.reserve(struct_data.m_count);
+            bool is_constant = true;
+
+            for (size_t i = 0; i < struct_data.m_count; ++i)
+            {
+                const woort_IRv2Value* const field = constant_value(struct_data.m_elements[i]);
+                if (field == nullptr)
+                    return nullptr;
+
+                is_constant = is_constant && m_ircontext.c().is_constant(field);
+                fields.push_back(field);
+            }
+
+            return is_constant
+                ? m_ircontext.c().const_struct(fields)
+                : m_ircontext.c().mkstruct(fields);
+        }
+
+        default:
+            return m_ircontext.c().const_value(constant);
+        }
     }
 
     ////////////////////////
@@ -2843,94 +2971,110 @@ namespace wo
     void BytecodeGenerateContext::pop_eval_result()
     {
 #if WO_ENABLE_RUNTIME_CHECK
-        auto& result = m_evaled_result_storage.top();
-
-        wo_assert(result.m_request != EvalResult::Request::GET_RESULT_FOR_READONLY
-            && result.m_request != EvalResult::Request::GET_BOXED_RESULT_FOR_READONLY
-            && result.m_request != EvalResult::Request::PUSH_RESULT_AND_IGNORE
-            && result.m_request != EvalResult::Request::PUSH_BOXED_RESULT_AND_IGNORE
-            && result.m_request != EvalResult::Request::IGNORE_RESULT);
+        wo_assert(!m_evaled_result_storage.empty());
 #endif
 
         m_evaled_result_storage.pop();
     }
 
-    const woort_IRValue* BytecodeGenerateContext::get_eval_result()
+    const woort_IRv2Value* BytecodeGenerateContext::take_eval_result()
     {
-        auto& result = m_evaled_result_storage.top();
+        wo_assert(!m_evaled_result_storage.empty());
 
-        woort_IRValue* r;
+        const std::vector<const woort_IRv2Value*>& values =
+            m_evaled_result_storage.top().m_values;
+        wo_assert(values.size() <= 1);
 
-        switch (result.m_result_type)
-        {
-        case EvalResult::ResultKind::ASSIGN_TO_STATIC:
-        case EvalResult::ResultKind::RESULT_STATIC:
-        {
-            r = c().new_value();
-            c().load(r, result.m_result_static);
-            break;
-        }
-        case EvalResult::ResultKind::ASSIGN_TO_STACKSLOT:
-        case EvalResult::ResultKind::RESULT_STACK_VARIABLE:
-        case EvalResult::ResultKind::RESULT_STACK_TEMP:
-            r = result.m_result_stack;
-            break;
-        default:
-            abort();
-        }
-
+        const woort_IRv2Value* const result = values.empty() ? nullptr : values[0];
         m_evaled_result_storage.pop();
-        return r;
+        return result;
     }
+
+    std::vector<const woort_IRv2Value*> BytecodeGenerateContext::take_eval_results()
+    {
+        wo_assert(!m_evaled_result_storage.empty());
+
+        std::vector<const woort_IRv2Value*> result =
+            std::move(m_evaled_result_storage.top().m_values);
+        m_evaled_result_storage.pop();
+        return result;
+    }
+
+    const woort_IRv2Value* BytecodeGenerateContext::load_storage(
+        const lang_ValueInstance::Storage& storage,
+        lang_TypeInstance* type)
+    {
+        switch (storage.m_type)
+        {
+        case lang_ValueInstance::Storage::VALUE:
+            return storage.m_value;
+
+        case lang_ValueInstance::Storage::VARIABLE:
+            return c().load_var(storage.m_variable);
+
+        case lang_ValueInstance::Storage::GLOBAL:
+        {
+            const woort_IRv2Value* value = c().load(c().global_at(storage.m_static_index));
+
+            if (storage.m_is_pvalue_indirect)
+                value = c().loadpvalue(value, convert_lang_type_to_irv2_slot(type));
+
+            return value;
+        }
+
+        default:
+            wo_unreachable("Unknown storage type.");
+            return nullptr;
+        }
+    }
+
+    void BytecodeGenerateContext::store_storage(
+        const lang_ValueInstance::Storage& storage,
+        const woort_IRv2Value* value)
+    {
+        switch (storage.m_type)
+        {
+        case lang_ValueInstance::Storage::VARIABLE:
+            c().store_var(storage.m_variable, value);
+            break;
+
+        case lang_ValueInstance::Storage::GLOBAL:
+            if (storage.m_is_pvalue_indirect)
+            {
+                // The slot holds the pvalue: load it, then write through it.
+                const woort_IRv2Value* const pvalue = c().load(c().global_at(storage.m_static_index));
+                c().storepvalue(pvalue, value);
+            }
+            else
+            {
+                c().store(c().global_at(storage.m_static_index), value);
+            }
+            break;
+
+        default:
+            // A VALUE storage is immutable: a parameter or a captured value.
+            wo_unreachable("Cannot store to an immutable storage.");
+            break;
+        }
+    }
+
     bool BytecodeGenerateContext::is_eval_result_just_ignored() const noexcept
     {
-        auto& top_eval_state = m_eval_result_storage_target.top();
-        return top_eval_state.m_request == EvalResult::Request::IGNORE_RESULT;
+        return m_eval_result_storage_target.top().is_ignored();
     }
     bool BytecodeGenerateContext::upper_need_box() const noexcept
     {
-        auto& top_eval_state = m_eval_result_storage_target.top();
-        switch (top_eval_state.m_request)
-        {
-        case EvalResult::Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET:
-        case EvalResult::Request::GET_BOXED_RESULT_FOR_READONLY:
-        case EvalResult::Request::PUSH_BOXED_RESULT_AND_IGNORE:
-            return true;
-        default:
-            break;
-        }
-
-        return false;
+        return m_eval_result_storage_target.top().m_boxed;
     }
     bool BytecodeGenerateContext::upper_need_get_result() const noexcept
     {
-        auto& top_eval_state = m_eval_result_storage_target.top();
-        switch (top_eval_state.m_request)
-        {
-        case EvalResult::Request::ASSIGN_TO_TARGET_AND_GET_TARGET:
-        case EvalResult::Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET:
-        case EvalResult::Request::GET_RESULT_FOR_READONLY:
-        case EvalResult::Request::GET_BOXED_RESULT_FOR_READONLY:
-            return true;
-        default:
-            break;
-        }
-
-        return false;
+        const auto request = m_eval_result_storage_target.top().m_request;
+        return request == EvalResult::Request::ASSIGN_TO_TARGET
+            || request == EvalResult::Request::GET_RESULT;
     }
     bool BytecodeGenerateContext::upper_need_assign() const noexcept
     {
-        auto& top_eval_state = m_eval_result_storage_target.top();
-        switch (top_eval_state.m_request)
-        {
-        case EvalResult::Request::ASSIGN_TO_TARGET_AND_GET_TARGET:
-        case EvalResult::Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET:
-            return true;
-        default:
-            break;
-        }
-
-        return false;
+        return m_eval_result_storage_target.top().m_request == EvalResult::Request::ASSIGN_TO_TARGET;
     }
 
     void BytecodeGenerateContext::apply_eval_result(
@@ -2938,7 +3082,7 @@ namespace wo
     {
         auto& top_eval_state = m_eval_result_storage_target.top();
 
-        if (!is_eval_result_just_ignored())
+        if (!top_eval_state.is_ignored())
         {
             bool need_pop_pdi = false;
             if (top_eval_state.m_pdi_node.has_value())
@@ -2948,17 +3092,11 @@ namespace wo
             }
 
             bind_func(top_eval_state);
-            switch (top_eval_state.m_request)
-            {
-            case EvalResult::Request::EXECUTE_ACTION_BUT_IGNORE_RESULT:
-                // Pure action, do nothing.
-            case EvalResult::Request::PUSH_RESULT_AND_IGNORE:
-            case EvalResult::Request::PUSH_BOXED_RESULT_AND_IGNORE:
-                // Already pushed when set_result_*, ignore the result.
-                break;
-            default:
+
+            // An assignment leaves its value for the upper level when that reads it;
+            // the upper level pops it otherwise.
+            if (top_eval_state.m_request != EvalResult::Request::EXECUTE_ACTION_BUT_IGNORE_RESULT)
                 m_evaled_result_storage.emplace(std::move(top_eval_state));
-            }
 
             if (need_pop_pdi)
                 c().pop_srcloc();
@@ -2966,103 +3104,50 @@ namespace wo
         m_eval_result_storage_target.pop();
     }
 
-    void BytecodeGenerateContext::eval_to_assign(
-        woort_IRValue* target, const std::optional<ast::AstBase*>& pdinode)
+    static BytecodeGenerateContext::EvalResult _make_eval_request(
+        BytecodeGenerateContext::EvalResult::Request request)
     {
-        EvalResult r;
-        r.m_request = EvalResult::Request::ASSIGN_TO_TARGET_AND_GET_TARGET;
-        r.m_result_type = EvalResult::ResultKind::ASSIGN_TO_STACKSLOT;
-        r.m_result_stack = target;
+        BytecodeGenerateContext::EvalResult r;
+        r.m_request = request;
+        r.m_boxed = false;
+        r.m_target = lang_ValueInstance::Storage();
+        r.m_target_type = nullptr;
+        return r;
+    }
+
+    void BytecodeGenerateContext::eval_to_assign(
+        const lang_ValueInstance::Storage& target,
+        lang_TypeInstance* type,
+        const std::optional<ast::AstBase*>& pdinode)
+    {
+        EvalResult r = _make_eval_request(EvalResult::Request::ASSIGN_TO_TARGET);
+        r.m_target = target;
+        r.m_target_type = type;
         r.m_pdi_node = pdinode;
 
-        m_eval_result_storage_target.push(r);
+        m_eval_result_storage_target.push(std::move(r));
     }
     void BytecodeGenerateContext::begin_eval_readonly()
     {
-        EvalResult r;
-        r.m_request = EvalResult::Request::GET_RESULT_FOR_READONLY;
-        r.m_result_type = EvalResult::ResultKind::PENDING;
-        r.m_pdi_node = std::nullopt;
-
-        m_eval_result_storage_target.push(r);
-    }
-    void BytecodeGenerateContext::eval_to_push()
-    {
-        EvalResult r;
-        r.m_request = EvalResult::Request::PUSH_RESULT_AND_IGNORE;
-        r.m_result_type = EvalResult::ResultKind::PENDING;
-        r.m_pdi_node = std::nullopt;
-
-        m_eval_result_storage_target.push(r);
-    }
-    void BytecodeGenerateContext::eval_to_assign_box(
-        woort_IRValue* target, const std::optional<ast::AstBase*>& pdinode)
-    {
-        EvalResult r;
-        r.m_request = EvalResult::Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET;
-        r.m_result_type = EvalResult::ResultKind::ASSIGN_TO_STACKSLOT;
-        r.m_result_stack = target;
-        r.m_pdi_node = pdinode;
-
-        m_eval_result_storage_target.push(r);
-    }
-    void BytecodeGenerateContext::eval_to_assign_static(
-        woort_IRStaticIndex target, const std::optional<ast::AstBase*>& pdinode)
-    {
-        EvalResult r;
-        r.m_request = EvalResult::Request::ASSIGN_TO_TARGET_AND_GET_TARGET;
-        r.m_result_type = EvalResult::ResultKind::ASSIGN_TO_STATIC;
-        r.m_result_static = target;
-        r.m_pdi_node = pdinode;
-
-        m_eval_result_storage_target.push(r);
-    }
-    void BytecodeGenerateContext::eval_to_assign_box_static(
-        woort_IRStaticIndex target, const std::optional<ast::AstBase*>& pdinode)
-    {
-        EvalResult r;
-        r.m_request = EvalResult::Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET;
-        r.m_result_type = EvalResult::ResultKind::ASSIGN_TO_STATIC;
-        r.m_result_static = target;
-        r.m_pdi_node = pdinode;
-
-        m_eval_result_storage_target.push(r);
+        m_eval_result_storage_target.push(
+            _make_eval_request(EvalResult::Request::GET_RESULT));
     }
     void BytecodeGenerateContext::begin_eval_readonly_box()
     {
-        EvalResult r;
-        r.m_request = EvalResult::Request::GET_BOXED_RESULT_FOR_READONLY;
-        r.m_result_type = EvalResult::ResultKind::PENDING;
-        r.m_pdi_node = std::nullopt;
-
-        m_eval_result_storage_target.push(r);
-    }
-    void BytecodeGenerateContext::eval_to_push_box()
-    {
-        EvalResult r;
-        r.m_request = EvalResult::Request::PUSH_BOXED_RESULT_AND_IGNORE;
-        r.m_result_type = EvalResult::ResultKind::PENDING;
-        r.m_pdi_node = std::nullopt;
-
-        m_eval_result_storage_target.push(r);
+        EvalResult r = _make_eval_request(EvalResult::Request::GET_RESULT);
+        r.m_boxed = true;
+        m_eval_result_storage_target.push(std::move(r));
     }
     void BytecodeGenerateContext::eval_and_ignore()
     {
-        EvalResult r;
-        r.m_request = EvalResult::Request::IGNORE_RESULT;
-        r.m_result_type = EvalResult::ResultKind::PENDING;
-        r.m_pdi_node = std::nullopt;
-
-        m_eval_result_storage_target.push(r);
+        m_eval_result_storage_target.push(
+            _make_eval_request(EvalResult::Request::IGNORE_RESULT));
     }
+
     void BytecodeGenerateContext::eval_action_and_ignore()
     {
-        EvalResult r;
-        r.m_request = EvalResult::Request::EXECUTE_ACTION_BUT_IGNORE_RESULT;
-        r.m_result_type = EvalResult::ResultKind::PENDING;
-        r.m_pdi_node = std::nullopt;
-
-        m_eval_result_storage_target.push(r);
+        m_eval_result_storage_target.push(
+            _make_eval_request(EvalResult::Request::EXECUTE_ACTION_BUT_IGNORE_RESULT));
     }
 
     void BytecodeGenerateContext::eval_for_upper()
@@ -3088,26 +3173,8 @@ namespace wo
 
         // Make a duplicated eval request (For FAILED recover).
         EvalResult dup_eval_request = m_eval_result_storage_target.top();
-        switch (dup_eval_request.m_request)
-        {
-        case BytecodeGenerateContext::EvalResult::Request::ASSIGN_TO_TARGET_AND_GET_TARGET:
-            dup_eval_request.m_request =
-                BytecodeGenerateContext::EvalResult::Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET;
-            break;
-        case BytecodeGenerateContext::EvalResult::Request::GET_RESULT_FOR_READONLY:
-            dup_eval_request.m_request =
-                BytecodeGenerateContext::EvalResult::Request::GET_BOXED_RESULT_FOR_READONLY;
-            break;
-        case BytecodeGenerateContext::EvalResult::Request::PUSH_RESULT_AND_IGNORE:
-            dup_eval_request.m_request =
-                BytecodeGenerateContext::EvalResult::Request::PUSH_BOXED_RESULT_AND_IGNORE;
-            break;
-        case BytecodeGenerateContext::EvalResult::Request::IGNORE_RESULT:
-        default:
-            /* Donothing */
-            break;
-        }
-        m_eval_result_storage_target.push(dup_eval_request);
+        dup_eval_request.m_boxed = true;
+        m_eval_result_storage_target.push(std::move(dup_eval_request));
     }
     void BytecodeGenerateContext::cleanup_for_eval_upper()
     {
@@ -3115,12 +3182,14 @@ namespace wo
     }
 
     void BytecodeGenerateContext::eval_to_assign_if_not_ignore(
-        woort_IRValue* target, const std::optional<ast::AstBase*>& pdinode)
+        const lang_ValueInstance::Storage& target,
+        lang_TypeInstance* type,
+        const std::optional<ast::AstBase*>& pdinode)
     {
         if (is_eval_result_just_ignored())
             eval_and_ignore();
         else
-            eval_to_assign(target, pdinode);
+            eval_to_assign(target, type, pdinode);
     }
     void BytecodeGenerateContext::do_eval_if_not_ignore(void(BytecodeGenerateContext::* method)())
     {
@@ -3170,373 +3239,116 @@ namespace wo
         m_loop_content_stack.clear();
     }
 
-    std::optional<std::pair<std::optional<woort_BoxValueType>, std::variant<woort_IRValue*, woort_IRStaticIndex>>>
-        BytecodeGenerateContext::EvalResult::get_assign_target(lang_TypeInstance* t) const noexcept
-    {
-        const lang_TypeInstance* const require_type = m_treat_as_type.value_or(t);
-
-        std::optional<woort_BoxValueType> need_to_box_as = std::nullopt;
-        if (m_request == Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET)
-        {
-            woort_BoxValueType woort_box_target_type;
-
-            if (require_type->is_need_to_box_in_IR(&woort_box_target_type))
-                need_to_box_as.emplace(woort_box_target_type);
-        }
-
-        switch (m_result_type)
-        {
-        case ResultKind::ASSIGN_TO_STATIC:
-            return std::make_pair(need_to_box_as, m_result_static);
-        case ResultKind::ASSIGN_TO_STACKSLOT:
-            return std::make_pair(need_to_box_as, m_result_stack);
-        default:
-            return std::nullopt;
-        }
-    }
-
-    void BytecodeGenerateContext::EvalResult::set_result_stack_temp(
-        BytecodeGenerateContext& ctx, const woort_IRValue* result, const lang_TypeInstance* t) noexcept
-    {
-        wo_assert(m_result_type == ResultKind::PENDING);
-        const lang_TypeInstance* const require_type = m_treat_as_type.value_or(t);
-
-        switch (m_request)
-        {
-        case Request::GET_BOXED_RESULT_FOR_READONLY:
-        {
-            woort_BoxValueType box_type;
-            if (require_type->is_need_to_box_in_IR(&box_type))
-            {
-                m_result_type = ResultKind::RESULT_STACK_TEMP;
-                m_result_stack = ctx.c().new_value();
-
-                ctx.c().boxdyn(m_result_stack, box_type, result);
-                break;
-            }
-        }
-        /* fallthrough */
-        [[fallthrough]];
-        case Request::GET_RESULT_FOR_READONLY:
-            m_result_type = ResultKind::RESULT_STACK_TEMP;
-            m_result_stack = const_cast<woort_IRValue*>(result);
-            break;
-        case Request::PUSH_BOXED_RESULT_AND_IGNORE:
-        {
-            woort_BoxValueType box_type;
-            if (require_type->is_need_to_box_in_IR(&box_type))
-            {
-                ctx.c().pushboxdyn(box_type, result);
-                break;
-            }
-        }
-        /* fallthrough */
-        [[fallthrough]];
-        case Request::PUSH_RESULT_AND_IGNORE:
-            ctx.c().pushchk(result);
-            break;
-        case Request::ASSIGN_TO_TARGET_AND_GET_TARGET:
-        case Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET:
-        default:
-            abort();
-        }
-    }
-    void BytecodeGenerateContext::EvalResult::set_result_stack_var(
-        BytecodeGenerateContext& ctx, woort_IRValue* result, const lang_TypeInstance* t) noexcept
-    {
-        wo_assert(m_result_type == ResultKind::PENDING);
-        const lang_TypeInstance* const require_type = m_treat_as_type.value_or(t);
-
-        switch (m_request)
-        {
-        case Request::GET_BOXED_RESULT_FOR_READONLY:
-        {
-            woort_BoxValueType box_type;
-            if (require_type->is_need_to_box_in_IR(&box_type))
-            {
-                m_result_type = ResultKind::RESULT_STACK_TEMP;
-                m_result_stack = ctx.c().new_value();
-
-                ctx.c().boxdyn(m_result_stack, box_type, result);
-                break;
-            }
-            /* fallthrough */
-            [[fallthrough]]
-            ;
-        }
-        case Request::GET_RESULT_FOR_READONLY:
-            m_result_type = ResultKind::RESULT_STACK_VARIABLE;
-            m_result_stack = result;
-            break;
-        case Request::PUSH_BOXED_RESULT_AND_IGNORE:
-        {
-            woort_BoxValueType box_type;
-            if (require_type->is_need_to_box_in_IR(&box_type))
-            {
-                ctx.c().pushboxdyn(box_type, result);
-                break;
-            }
-            /* fallthrough */
-            [[fallthrough]]
-            ;
-        }
-        case Request::PUSH_RESULT_AND_IGNORE:
-            ctx.c().pushchk(result);
-            break;
-        case Request::ASSIGN_TO_TARGET_AND_GET_TARGET:
-        case Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET:
-        default:
-            abort();
-        }
-    }
-    void BytecodeGenerateContext::EvalResult::set_result_static(
-        BytecodeGenerateContext& ctx, woort_IRStaticIndex result, const lang_TypeInstance* t) noexcept
-    {
-        wo_assert(m_result_type == ResultKind::PENDING);
-        const lang_TypeInstance* const require_type = m_treat_as_type.value_or(t);
-
-        switch (m_request)
-        {
-        case Request::GET_BOXED_RESULT_FOR_READONLY:
-        {
-            woort_BoxValueType box_type;
-            if (require_type->is_need_to_box_in_IR(&box_type))
-            {
-                m_result_type = ResultKind::RESULT_STACK_TEMP;
-                m_result_stack = ctx.c().new_value();
-
-                ctx.c().load(m_result_stack, result);
-                ctx.c().boxdyn(m_result_stack, box_type, m_result_stack);
-
-                break;
-            }
-        }
-        /* fallthrough */
-        [[fallthrough]];
-        case Request::GET_RESULT_FOR_READONLY:
-            m_result_type = ResultKind::RESULT_STACK_TEMP;
-            m_result_stack = ctx.c().new_value();
-
-            ctx.c().load(m_result_stack, result);
-            break;
-        case Request::PUSH_BOXED_RESULT_AND_IGNORE:
-        {
-            woort_BoxValueType box_type;
-            if (require_type->is_need_to_box_in_IR(&box_type))
-            {
-                woort_IRValue* const temp = ctx.c().new_value();
-                ctx.c().load(temp, result);
-                ctx.c().pushboxdyn(box_type, temp);
-                break;
-            }
-        }
-        /* fallthrough */
-        [[fallthrough]];
-        case Request::PUSH_RESULT_AND_IGNORE:
-            ctx.c().pushstaticchk(result);
-            break;
-        case Request::ASSIGN_TO_TARGET_AND_GET_TARGET:
-        case Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET:
-        default:
-            abort();
-        }
-    }
-    void BytecodeGenerateContext::EvalResult::set_result_struct_index(
+    void BytecodeGenerateContext::EvalResult::deliver(
         BytecodeGenerateContext& ctx,
-        const woort_IRValue* structure,
-        uint32_t index,
-        const lang_TypeInstance* t) noexcept
+        const woort_IRv2Value* value,
+        const lang_TypeInstance* type) noexcept
     {
-        wo_assert(m_result_type == ResultKind::PENDING);
-        const lang_TypeInstance* const require_type = m_treat_as_type.value_or(t);
+        /*
+            The type the result is presented as: the one the upper level asked to
+            treat it as, else the one of the assignment target, else the one of the value.
+        */
+        const lang_TypeInstance* const require_type =
+            m_treat_as_type.value_or(
+                m_request == Request::ASSIGN_TO_TARGET && m_target_type != nullptr
+                    ? m_target_type
+                    : type);
 
-        switch (m_request)
+        const woort_IRv2Type ir_type = convert_lang_type_to_irv2(require_type);
+
+        // An expression without a value (a void one) delivers nothing. The value
+        // decides, not the type: pass 1 types a union construction as `nothing`
+        // although it does carry a value.
+        const bool has_value = value != nullptr;
+
+        if (has_value)
         {
-        case Request::GET_BOXED_RESULT_FOR_READONLY:
+            if (ir_type != WOORT_IRv2_TYPE_VOID)
+                value = ctx.c().convert(value, ir_type);
+
+            if (m_boxed)
+                value = ctx.c().box(value);
+        }
+
+        if (m_request == Request::ASSIGN_TO_TARGET)
         {
-            woort_BoxValueType box_type;
-            if (require_type->is_need_to_box_in_IR(&box_type))
+            if (has_value)
             {
-                m_result_type = ResultKind::RESULT_STACK_TEMP;
-                m_result_stack = ctx.c().new_value();
-
-                ctx.c().ldidstruct(m_result_stack, structure, index);
-                ctx.c().boxdyn(m_result_stack, box_type, m_result_stack);
-                break;
+                ctx.store_storage(m_target, value);
+                m_values.assign(1, value);
             }
+            return;
         }
-        /* fallthrough */
-        [[fallthrough]];
-        case Request::GET_RESULT_FOR_READONLY:
-            m_result_type = ResultKind::RESULT_STACK_TEMP;
-            m_result_stack = ctx.c().new_value();
 
-            ctx.c().ldidstruct(m_result_stack, structure, index);
-            break;
-        case Request::PUSH_BOXED_RESULT_AND_IGNORE:
-        {
-            woort_BoxValueType box_type;
-            if (require_type->is_need_to_box_in_IR(&box_type))
-            {
-                switch (box_type)
-                {
-                case WOORT_BOX_VALUE_TYPE_INT:
-                    ctx.c().pushidstboxi(structure, index);
-                    break;
-                case WOORT_BOX_VALUE_TYPE_REAL:
-                    ctx.c().pushidstboxr(structure, index);
-                    break;
-                case WOORT_BOX_VALUE_TYPE_BOOL:
-                    ctx.c().pushidstboxb(structure, index);
-                    break;
-                default:
-                    wo_error("Unknown box_type for struct field.");
-                    break;
-                }
-                break;
-            }
-        }
-        /* fallthrough */
-        [[fallthrough]];
-        case Request::PUSH_RESULT_AND_IGNORE:
-            ctx.c().pushidstruct(structure, index);
-            break;
-        case Request::ASSIGN_TO_TARGET_AND_GET_TARGET:
-        case Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET:
-        default:
-            abort();
-        }
+        // What an expression without a value hands out is junk, and junk is nil.
+        m_values.assign(1, has_value ? value : ctx.c().const_nil());
     }
-    void BytecodeGenerateContext::EvalResult::set_result_const(
-        BytecodeGenerateContext& ctx, const ast::ConstantValue& result) noexcept
-    {
-        wo_assert(m_result_type == ResultKind::PENDING);
 
-        switch (m_request)
-        {
-        case Request::GET_BOXED_RESULT_FOR_READONLY:
-            m_result_type = ResultKind::RESULT_STACK_TEMP;
-            if (!m_treat_as_type.has_value())
-            {
-                m_result_stack = const_cast<woort_IRValue*>(ctx.c().load_imm_box_const(result));
-                break;
-            }
-            else
-            {
-                woort_BoxValueType box_type;
-                if (m_treat_as_type.value()->is_need_to_box_in_IR(&box_type))
-                {
-                    m_result_stack = ctx.c().new_value();
-                    ctx.c().mov(m_result_stack, ctx.c().load_imm_const(result));
-                    ctx.c().boxdyn(m_result_stack, box_type, m_result_stack);
-
-                    break;
-                }
-            }
-            /* FALLTHROW */
-            [[fallthrough]];
-        case Request::GET_RESULT_FOR_READONLY:
-            m_result_type = ResultKind::RESULT_STACK_TEMP;
-            m_result_stack = const_cast<woort_IRValue*>(ctx.c().load_imm_const(result));
-            break;
-        case Request::PUSH_BOXED_RESULT_AND_IGNORE:
-            if (!m_treat_as_type.has_value())
-            {
-                ctx.c().pushchk(ctx.c().load_imm_box_const(result));
-                break;
-            }
-            else
-            {
-                woort_BoxValueType box_type;
-                if (m_treat_as_type.value()->is_need_to_box_in_IR(&box_type))
-                {
-                    m_result_stack = ctx.c().new_value();
-                    ctx.c().pushboxdyn(box_type, ctx.c().load_imm_const(result));
-
-                    break;
-                }
-            }
-            /* FALLTHROW */
-            [[fallthrough]];
-        case Request::PUSH_RESULT_AND_IGNORE:
-            ctx.c().pushchk(ctx.c().load_imm_const(result));
-            break;
-        case Request::ASSIGN_TO_TARGET_AND_GET_TARGET:
-        case Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET:
-        default:
-            abort();
-        }
-    }
-    void BytecodeGenerateContext::EvalResult::set_result_const_closure(
+    void BytecodeGenerateContext::EvalResult::deliver_values(
         BytecodeGenerateContext& ctx,
-        ast::AstValueFunction* val) noexcept
+        std::vector<const woort_IRv2Value*> values) noexcept
     {
-        wo_assert(m_result_type == ResultKind::PENDING);
-        woort_IRConstantIndex result = ctx.c().imm_closure(val);
+        (void)ctx;
 
-        switch (m_request)
-        {
-        case Request::GET_BOXED_RESULT_FOR_READONLY:
-            if (m_treat_as_type.has_value())
-            {
-                m_result_type = ResultKind::RESULT_STACK_TEMP;
-
-                woort_BoxValueType box_type;
-                if (m_treat_as_type.value()->is_need_to_box_in_IR(&box_type))
-                {
-                    m_result_stack = ctx.c().new_value();
-                    ctx.c().mov(m_result_stack, ctx.c().fetch_constant(result));
-                    ctx.c().boxdyn(m_result_stack, box_type, m_result_stack);
-                    break;
-                }
-            }
-            /* FALLTHROW */
-            [[fallthrough]];
-        case Request::GET_RESULT_FOR_READONLY:
-            m_result_type = ResultKind::RESULT_STACK_TEMP;
-            m_result_stack = const_cast<woort_IRValue*>(ctx.c().fetch_constant(result));
-            break;
-        case Request::PUSH_BOXED_RESULT_AND_IGNORE:
-            if (m_treat_as_type.has_value())
-            {
-                woort_BoxValueType box_type;
-                if (m_treat_as_type.value()->is_need_to_box_in_IR(&box_type))
-                {
-                    ctx.c().pushboxdyn(box_type, ctx.c().fetch_constant(result));
-                    break;
-                }
-            }
-            /* FALLTHROW */
-            [[fallthrough]];
-        case Request::PUSH_RESULT_AND_IGNORE:
-            ctx.c().pushchk(ctx.c().fetch_constant(result));
-            break;
-        case Request::ASSIGN_TO_TARGET_AND_GET_TARGET:
-        case Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET:
-        default:
-            abort();
-        }
+        m_values = std::move(values);
     }
-    void BytecodeGenerateContext::EvalResult::set_result_junk(BytecodeGenerateContext& ctx) noexcept
-    {
-        wo_assert(m_result_type == ResultKind::PENDING);
 
-        switch (m_request)
+    bool LangContext::begin_variable_init(
+        lang_ValueInstance* instance,
+        const std::optional<ast::AstBase*>& pdinode)
+    {
+        IRCompiler& c = m_ircontext.c();
+        lang_TypeInstance* const type = instance->m_determined_type.value();
+
+        if (instance->m_symbol->m_is_global
+            || instance->m_symbol->is_declared_as_static())
         {
-        case Request::GET_BOXED_RESULT_FOR_READONLY:
-        case Request::GET_RESULT_FOR_READONLY:
-            m_result_type = ResultKind::RESULT_STACK_TEMP;
-            m_result_stack = const_cast<woort_IRValue*>(ctx.c().load_imm_nil());
-            break;
-        case Request::PUSH_BOXED_RESULT_AND_IGNORE:
-        case Request::PUSH_RESULT_AND_IGNORE:
-            ctx.c().pushchk(ctx.c().load_imm_nil());
-            break;
-        case Request::ASSIGN_TO_TARGET_AND_GET_TARGET:
-        case Request::ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET:
-        default:
-            abort();
+            // Is static variable,
+            const bool use_pvalue = m_repl_context.has_value()
+                && m_repl_context.value()->m_pvalue_indirect_for_mutable_statics
+                && instance->m_mutable;
+
+            woort_IRv2Global* const slot = c.global(
+                use_pvalue ? WOORT_IRv2_TYPE_PVALUE : convert_lang_type_to_irv2_slot(type),
+                instance->m_symbol->m_name->c_str());
+
+            instance->m_IR_storage.emplace(
+                lang_ValueInstance::Storage(c.global_index(slot), use_pvalue));
+
+            if (use_pvalue)
+            {
+                // There is no box to assign to yet: end_variable_init() creates it around the value.
+                m_ircontext.begin_eval_readonly();
+                return true;
+            }
+
+            m_ircontext.eval_to_assign(instance->m_IR_storage.value(), type, pdinode);
+            return false;
         }
+
+        // Is stack variable.
+        woort_IRv2Variable* const variable = c.variable(
+            convert_lang_type_to_irv2_slot(type), instance->m_symbol->m_name->c_str());
+
+        instance->m_IR_storage.emplace(lang_ValueInstance::Storage(variable));
+
+        m_ircontext.eval_to_assign(instance->m_IR_storage.value(), type, pdinode);
+        return false;
+    }
+
+    void LangContext::end_variable_init(lang_ValueInstance* instance, bool pvalue_boxing)
+    {
+        if (pvalue_boxing)
+        {
+            IRCompiler& c = m_ircontext.c();
+            const woort_IRv2Value* const init_value = m_ircontext.take_eval_result();
+
+            c.store(
+                c.global_at(instance->m_IR_storage.value().m_static_index),
+                c.mkpvalue(init_value));
+        }
+        else
+            m_ircontext.pop_eval_result();
     }
 #endif
 }

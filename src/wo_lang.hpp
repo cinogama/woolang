@@ -172,17 +172,28 @@ namespace wo
     };
     struct lang_ValueInstance
     {
+        /*
+            Where a variable keeps its value.
+              VALUE     an immutable value: a parameter or a captured value. It is an
+                        SSA value, reading it is free.
+              VARIABLE  a mutable local: an IRv2 variable.
+              GLOBAL    a static slot, addressed by its index so that it stays valid
+                        across REPL evals.
+        */
         struct Storage
         {
             enum StorageType
             {
+                VALUE,
+                VARIABLE,
                 GLOBAL,
-                STACKOFFSET,
             };
+
             StorageType m_type;
             union
             {
-                woort_IRValue* m_stack_slot;
+                const woort_IRv2Value* m_value;
+                woort_IRv2Variable* m_variable;
                 struct
                 {
                     woort_IRStaticIndex m_static_index;
@@ -196,7 +207,10 @@ namespace wo
                 };
             };
 
-            explicit Storage(woort_IRValue* stack_slot);
+            // A VALUE storage without a value: a placeholder that is assigned over.
+            Storage();
+            explicit Storage(const woort_IRv2Value* value);
+            explicit Storage(woort_IRv2Variable* variable);
             explicit Storage(woort_IRStaticIndex static_index, bool is_pvalue_indirect);
 
             Storage(const Storage&) = default;
@@ -498,6 +512,16 @@ namespace wo
         lang_Macro(const wo::macro& macro_instance);
     };
 
+    // How the value of a woolang type is stored in a stack slot, which is what
+    // selects the instructions: an IRv2 type. void and nothing are VOID, there is
+    // no value.
+    woort_IRv2Type convert_lang_type_to_irv2(const lang_TypeInstance* type);
+
+    // The same, for the type of a place that holds a value: a parameter, a
+    // variable, a static slot, a field. A place of a type that holds no value
+    // (void as a template argument) is nil, which is the junk such a value is.
+    woort_IRv2Type convert_lang_type_to_irv2_slot(const lang_TypeInstance* type);
+
     struct BytecodeGenerateContext
     {
         IRCompiler m_ir_compiler;
@@ -510,102 +534,68 @@ namespace wo
         rslib_extern_symbols::extern_lib_set m_extern_libs;
 
         // Mutable context
+        /*
+            An evaluation request and, once it is fulfilled, its result.
+
+            A processor computes its value (null when the expression has none) and
+            hands it to deliver(), which decides where it goes:
+              ASSIGN_TO_TARGET                  into the variable or static slot of the request
+              GET_RESULT                        back to the upper level, as a value
+              IGNORE_RESULT                     nothing is evaluated; only what pass 1 could not fold away
+              EXECUTE_ACTION_BUT_IGNORE_RESULT  evaluated, but nobody reads the result
+            With m_boxed the upper level wants the result as a DYN value.
+
+            A fulfilled GET_RESULT or ASSIGN_TO_TARGET request is pushed onto
+            m_evaled_result_storage, where the upper level takes the results in order.
+        */
         struct EvalResult
         {
             enum class Request
             {
-                /*
-                要求将求值结果直接赋值到指定的目标
-                */
-                ASSIGN_TO_TARGET_AND_GET_TARGET,
-
-                /*
-                要求获取储存有赋值结果的 IRValue，但是外部保证不会对此
-                IRValue 做写入操作，因此常量、变量不需要做额外的拷贝操作
-                */
-                GET_RESULT_FOR_READONLY,
-
-                /*
-                要求将赋值结果直接推到栈上
-                */
-                PUSH_RESULT_AND_IGNORE,
-
-                /*
-                对应请求的 BOX 版本，期待求值方给出一个 BOX 之后的值
-                */
-                ASSIGN_BOXED_TO_TARGET_AND_GET_TARGET,
-                GET_BOXED_RESULT_FOR_READONLY,
-                PUSH_BOXED_RESULT_AND_IGNORE,
-
-                /*
-                简单忽略求值结果，除去必须被观测到的副作用（例如函数调用必须
-                发生）之外，可以不生成求值代码
-                */
+                ASSIGN_TO_TARGET,
+                GET_RESULT,
                 IGNORE_RESULT,
-
-                /*
-                执行求值逻辑，但是忽略求值结果
-                */
                 EXECUTE_ACTION_BUT_IGNORE_RESULT,
             };
 
-            enum class ResultKind
-            {
-                PENDING,
-
-                ASSIGN_TO_STATIC,
-                ASSIGN_TO_STACKSLOT,
-
-                RESULT_STACK_VARIABLE,
-
-                RESULT_STACK_TEMP,
-                RESULT_CONSTANT,
-                RESULT_STATIC,
-            };
-
             Request m_request;
-            ResultKind m_result_type;
-            union
-            {
-                woort_IRValue* m_result_stack;
-                woort_IRStaticIndex m_result_static;
-                woort_IRConstantIndex m_result_constant;
-            };
+            bool m_boxed;
+
+            // The assign target, when the request is ASSIGN_TO_TARGET.
+            lang_ValueInstance::Storage m_target;
+            lang_TypeInstance* m_target_type;
+
+            // The result once delivered: its values, in order. Usually one. A value that
+            // stands for several arguments or elements is a spread (see IRCompiler::spread()).
+            // Empty when the expression has no value.
+            std::vector<const woort_IRv2Value*> m_values;
 
             // The pdinode used for generate debug info.
             std::optional<ast::AstBase*> m_pdi_node;
 
-            // When process box request, use this type instead of fact type.
+            // When processing box request, use this type instead of fact type.
             std::optional<const lang_TypeInstance*> m_treat_as_type;
 
-            std::optional<std::pair<std::optional<woort_BoxValueType>, std::variant<woort_IRValue*, woort_IRStaticIndex>>>
-                get_assign_target(lang_TypeInstance* t) const noexcept;
+            bool is_ignored() const noexcept
+            {
+                return m_request == Request::IGNORE_RESULT;
+            }
 
-            void set_result_stack_temp(
+            /*
+                Delivers value, a value of type t (of m_treat_as_type when that is set):
+                it is presented as that type and boxed when the request asks for it,
+                then stored or pushed.
+            */
+            void deliver(
                 BytecodeGenerateContext& ctx,
-                const woort_IRValue* result,
+                /* OPTIONAL */ const woort_IRv2Value* value,
                 const lang_TypeInstance* type) noexcept;
-            void set_result_stack_var(
+
+            // Delivers values as they are: each stands for itself or for several arguments
+            // or elements (a spread).
+            void deliver_values(
                 BytecodeGenerateContext& ctx,
-                woort_IRValue* result,
-                const lang_TypeInstance* type) noexcept;
-            void set_result_static(
-                BytecodeGenerateContext& ctx,
-                woort_IRStaticIndex result,
-                const lang_TypeInstance* type) noexcept;
-            void set_result_struct_index(
-                BytecodeGenerateContext& ctx,
-                const woort_IRValue* structure,
-                uint32_t index,
-                const lang_TypeInstance* type) noexcept;
-            void set_result_const(
-                BytecodeGenerateContext& ctx,
-                const ast::ConstantValue& result) noexcept;
-            void set_result_const_closure(
-                BytecodeGenerateContext& ctx,
-                ast::AstValueFunction* val) noexcept;
-            void set_result_junk(
-                BytecodeGenerateContext& ctx) noexcept;
+                std::vector<const woort_IRv2Value*> values) noexcept;
         };
         std::stack<EvalResult> m_eval_result_storage_target;
         std::stack<EvalResult> m_evaled_result_storage;
@@ -613,8 +603,8 @@ namespace wo
         struct LoopContent
         {
             std::optional<wo_pstring_t> m_label;
-            woort_IRLabel* m_break_label;
-            woort_IRLabel* m_continue_label;
+            IRLabel* m_break_label;
+            IRLabel* m_continue_label;
         };
         std::vector<LoopContent> m_loop_content_stack;
 
@@ -625,14 +615,26 @@ namespace wo
         }
         std::optional<woort_CodeEnv*> finalize(std::optional<REPLContext*> repl_context);
 
-        void eval_to_assign(woort_IRValue* target, const std::optional<ast::AstBase*>& pdinode);
-        void eval_to_assign_static(woort_IRStaticIndex target, const std::optional<ast::AstBase*>& pdinode);
+        // Reads a storage: the value itself, the current value of the variable, or
+        // the slot (through its pvalue when the slot is indirect).
+        const woort_IRv2Value* load_storage(
+            const lang_ValueInstance::Storage& storage,
+            lang_TypeInstance* type);
+
+        // Writes a storage.
+        void store_storage(
+            const lang_ValueInstance::Storage& storage,
+            const woort_IRv2Value* value);
+
+        void eval_to_assign(
+            const lang_ValueInstance::Storage& target,
+            lang_TypeInstance* type,
+            const std::optional<ast::AstBase*>& pdinode);
         void begin_eval_readonly();
-        void eval_to_push();
-        void eval_to_assign_box(woort_IRValue* target, const std::optional<ast::AstBase*>& pdinode);
-        void eval_to_assign_box_static(woort_IRStaticIndex target, const std::optional<ast::AstBase*>& pdinode);
+
+        // The result is wanted as a DYN value.
         void begin_eval_readonly_box();
-        void eval_to_push_box();
+
         void eval_and_ignore();
         void eval_action_and_ignore();
 
@@ -641,7 +643,10 @@ namespace wo
         void eval_for_upper_box();
         void cleanup_for_eval_upper();
 
-        void eval_to_assign_if_not_ignore(woort_IRValue* target, const std::optional<ast::AstBase*>& pdinode);
+        void eval_to_assign_if_not_ignore(
+            const lang_ValueInstance::Storage& target,
+            lang_TypeInstance* type,
+            const std::optional<ast::AstBase*>& pdinode);
         void do_eval_if_not_ignore(void(BytecodeGenerateContext::* method)());
 
         void begin_loop_while(ast::AstWhile* ast);
@@ -652,7 +657,12 @@ namespace wo
         std::optional<LoopContent*> find_nearest_loop_content_label(
             const std::optional<wo_pstring_t>& label);
 
-        const woort_IRValue* get_eval_result();
+        // Pops the result the upper level reads: its one value, null for an expression
+        // without one.
+        /* OPTIONAL */ const woort_IRv2Value* take_eval_result();
+
+        // Pops the result the upper level reads: all of its values, in order.
+        std::vector<const woort_IRv2Value*> take_eval_results();
         void pop_eval_result();
 
         bool is_eval_result_just_ignored() const noexcept;
@@ -660,7 +670,7 @@ namespace wo
         bool upper_need_get_result() const noexcept;
         bool upper_need_assign() const noexcept;
 
-        // Apply and assign the value into specify 
+        // Apply and assign the value into specify
         void apply_eval_result(const std::function<void(EvalResult&)>& bind_func) noexcept;
         void failed_eval_result() noexcept;
 
@@ -1164,13 +1174,51 @@ namespace wo
             const std::optional<lang_TypeInstance*>& init_value_type);
         bool update_instance_storage_and_code_gen_passir(
             lang_ValueInstance* instance,
-            const woort_IRValue* opnumval,
+            const woort_IRv2Value* opnumval,
             const std::optional<uint16_t>& tuple_member_offset);
         bool update_pattern_storage_and_code_gen_passir(
             lexer& lex,
             ast::AstPatternBase* pattern,
-            const woort_IRValue* opnumval,
+            const woort_IRv2Value* opnumval,
             const std::optional<uint16_t>& tuple_member_offset);
+
+        // The IRv2 function of a script function, created with its signature on
+        // first use so that calls and closures can refer to it before its body is
+        // generated. Null for an extern function, for a function of a prior REPL
+        // eval, and on failure (the compiler is abandoned then).
+        /* OPTIONAL */ woort_IRv2Function* ir_function_of(ast::AstValueFunction* func);
+
+        // A function that captures nothing, as a value: a script function of this
+        // compile is a constant closure; where an extern function or a function of
+        // a prior REPL eval comes from is decided here too. One that captures
+        // needs a closure at every use, see the passir AstValueFunction processor.
+        /* OPTIONAL */ const woort_IRv2Value* function_value(ast::AstValueFunction* func);
+
+        // A constant as a value: a scalar is a constant of the back end, a
+        // function is function_value(), a struct is built from its fields.
+        /* OPTIONAL */ const woort_IRv2Value* constant_value(const ast::ConstantValue& constant);
+
+        // An extern function: its address, and the names a saved binary resolves it by.
+        struct ExternFunction
+        {
+            woort_NativeFunction m_function;
+            const char* m_library_name;
+            const char* m_symbol_name;
+        };
+        ExternFunction resolve_extern_function(ast::AstValueFunction* func);
+
+        /*
+            The storage of a variable that needs one, and the request its
+            initializer is evaluated under. Returns true for a pvalue-indirect
+            static (REPL): the box does not exist yet, so the initializer is read
+            as a value and end_variable_init() creates the box.
+        */
+        bool begin_variable_init(
+            lang_ValueInstance* instance,
+            const std::optional<ast::AstBase*>& pdinode);
+
+        // Consumes the result of the initializer once pass_final_value() returned.
+        void end_variable_init(lang_ValueInstance* instance, bool pvalue_boxing);
 
         lang_TypeInstance* mutable_type(lang_TypeInstance* origin_type);
         lang_TypeInstance* immutable_type(lang_TypeInstance* origin_type);
