@@ -92,9 +92,7 @@ void wo_init(
         if (current_arg.size() >= 9 && current_arg.substr(0, 9) == "--woolang")
         {
             current_arg = current_arg.substr(2);
-            if ("woolang-enable-runtime-checking-integer-division" == current_arg)
-                config::ENABLE_RUNTIME_CHECKING_INTEGER_DIVISION = (bool)atoi(argv[++command_idx]);
-            else if ("woolang-ignore-not-found-extern-func" == current_arg)
+            if ("woolang-ignore-not-found-extern-func" == current_arg)
                 config::ENABLE_IGNORE_NOT_FOUND_EXTERN_SYMBOL = (bool)atoi(argv[++command_idx]);
             else
                 wo_warning(("Unknown command line option named `" + current_arg + "`.").c_str());
@@ -127,8 +125,6 @@ void wo_init(
 void wo_print_compiler_help(void)
 {
     cout << "Woolang Compiler Options (prefix: --woolang-):\n";
-    cout << "    --woolang-enable-runtime-checking-integer-division <0|1>\n";
-    cout << "        Generate extra code to check for division by zero and overflow. Default: 1.\n";
     cout << "    --woolang-ignore-not-found-extern-func <0|1>\n";
     cout << "        Ignore missing extern function symbols (replace with panic function). Default: 0.\n";
 }

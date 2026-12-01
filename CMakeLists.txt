@@ -17,6 +17,13 @@ option(WO_MAKE_OUTPUT_IN_SAME_PATH      "Build woo lib and driver and output in 
 option(WO_USE_WOORT_DIRECTLY            "Use the woort library directly, without going through woodyn." ON)
 if (NOT WO_USE_WOORT_DIRECTLY)
     option(WO_USE_OS_DYLIB_LOADER       "Allow to use the system's dynamic library loading interfaces." ON)
+
+    if (NOT WO_DISABLE_COMPILER)
+        # The compiler generates code through IRv2, which woodyn does not export.
+        message(FATAL_ERROR
+            "The compiler needs WO_USE_WOORT_DIRECTLY=ON: woodyn does not export the IRv2 interface. "
+            "Build the runtime alone with WO_DISABLE_COMPILER=ON.")
+    endif()
 endif()
 
 ####################################################################################################

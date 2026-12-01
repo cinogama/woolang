@@ -1,6 +1,7 @@
 #define WOODYN_IMPL
 
 #include "wo.h"
+#include "woort_ir.h"
 
 #include "wo_repl_editor.hpp"
 

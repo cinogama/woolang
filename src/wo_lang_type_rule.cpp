@@ -900,40 +900,60 @@ namespace wo
 
     }
 
-    woort_BoxValueType LangContext::convert_lang_base_type_to_woort_type_exclude_compile_type(
-        lang_TypeInstance::DeterminedType::base_type lang_type)
+    woort_IRv2Type convert_lang_type_to_irv2(const lang_TypeInstance* type)
     {
+        using base_type = lang_TypeInstance::DeterminedType::base_type;
+
+        const base_type lang_type =
+            type->get_determined_type().value()->m_base_type;
+
         switch (lang_type)
         {
-        case lang_TypeInstance::DeterminedType::NIL:
-            return WOORT_BOX_VALUE_TYPE_NIL;
-        case lang_TypeInstance::DeterminedType::HANDLE:
-        case lang_TypeInstance::DeterminedType::INTEGER:
-            return WOORT_BOX_VALUE_TYPE_INT;
-        case lang_TypeInstance::DeterminedType::REAL:
-            return WOORT_BOX_VALUE_TYPE_REAL;
-        case lang_TypeInstance::DeterminedType::BOOLEAN:
-            return WOORT_BOX_VALUE_TYPE_BOOL;
-        case lang_TypeInstance::DeterminedType::STRING:
-            return WOORT_BOX_VALUE_TYPE_STRING;
-        case lang_TypeInstance::DeterminedType::GCHANDLE:
-            return WOORT_BOX_VALUE_TYPE_GCHANDLE;
-        case lang_TypeInstance::DeterminedType::DICTIONARY:
-        case lang_TypeInstance::DeterminedType::MAPPING:
-            return WOORT_BOX_VALUE_TYPE_MAP;
-        case lang_TypeInstance::DeterminedType::ARRAY:
-        case lang_TypeInstance::DeterminedType::VECTOR:
-            return WOORT_BOX_VALUE_TYPE_VEC;
-        case lang_TypeInstance::DeterminedType::TUPLE:
-        case lang_TypeInstance::DeterminedType::STRUCT:
-        case lang_TypeInstance::DeterminedType::UNION:
-            return WOORT_BOX_VALUE_TYPE_STRUCT;
-        case lang_TypeInstance::DeterminedType::FUNCTION:
-            return WOORT_BOX_VALUE_TYPE_CLOSURE;
+        case base_type::VOID:
+        case base_type::NOTHING:
+            return WOORT_IRv2_TYPE_VOID;
+        case base_type::DYNAMIC:
+            return WOORT_IRv2_TYPE_DYN;
+        case base_type::NIL:
+            return WOORT_IRv2_TYPE_NIL;
+        case base_type::INTEGER:
+            return WOORT_IRv2_TYPE_INT;
+        case base_type::REAL:
+            return WOORT_IRv2_TYPE_REAL;
+        case base_type::HANDLE:
+            return WOORT_IRv2_TYPE_HANDLE;
+        case base_type::BOOLEAN:
+            return WOORT_IRv2_TYPE_BOOL;
+        case base_type::STRING:
+            return WOORT_IRv2_TYPE_STRING;
+        case base_type::GCHANDLE:
+            return WOORT_IRv2_TYPE_GCHANDLE;
+        case base_type::DICTIONARY:
+        case base_type::MAPPING:
+            return WOORT_IRv2_TYPE_MAP;
+        case base_type::ARRAY:
+        case base_type::VECTOR:
+            return WOORT_IRv2_TYPE_VEC;
+        case base_type::TUPLE:
+        case base_type::STRUCT:
+        case base_type::UNION:
+            return WOORT_IRv2_TYPE_STRUCT;
+        case base_type::FUNCTION:
+            return WOORT_IRv2_TYPE_CLOSURE;
         default:
             wo_error("Unexpected type.");
-            return WOORT_BOX_VALUE_TYPE_NIL;
+            return WOORT_IRv2_TYPE_VOID;
         }
-    };
+    }
+
+    woort_IRv2Type convert_lang_type_to_irv2_slot(const lang_TypeInstance* type)
+    {
+        const woort_IRv2Type ir_type = convert_lang_type_to_irv2(type);
+
+        if (ir_type == WOORT_IRv2_TYPE_VOID)
+            return WOORT_IRv2_TYPE_NIL;
+
+        return ir_type;
+    }
 #endif
 }

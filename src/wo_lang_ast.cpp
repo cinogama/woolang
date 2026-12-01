@@ -1346,7 +1346,6 @@ namespace wo
             , m_LANG_has_runtime_full_unpackargs(false)
             , m_LANG_certenly_function_argument_count(0)
             , m_IR_invoking_function_near(nullopt)
-            , m_IR_unpack_counter_if_in_variadic_func_MUST_BE_CLEAR_FOR_REPL(nullopt)
         {
 
         }
@@ -1391,7 +1390,7 @@ namespace wo
             , m_operator(op)
             , m_left(left)
             , m_right(right)
-            , m_IR_value_to_store_shortcut_result_MUST_BE_CLEAR_FOR_REPL(nullopt)
+            , m_IR_shortcut_variable_MUST_BE_CLEAR_FOR_REPL(nullopt)
         {
         }
         AstBase* AstValueBinaryOperator::make_dup(optional<AstBase*> exist_instance, ContinuesList& out_continues) const
@@ -1434,7 +1433,7 @@ namespace wo
             , m_false_value(false_value)
             , m_LANG_hold_state(UNPROCESSED)
             , m_LANG_template_evalating_state_is_mutable(nullopt)
-            , m_IR_cond_eval_result_MUST_BE_CLEAR_FOR_REPL(nullopt)
+            , m_IR_result_variable_MUST_BE_CLEAR_FOR_REPL(nullopt)
         {
         }
         AstBase* AstValueTribleOperator::make_dup(optional<AstBase*> exist_instance, ContinuesList& out_continues) const
@@ -1457,7 +1456,6 @@ namespace wo
             , m_unpack_value(unpack_value)
             , m_LANG_unpack_method(SHOULD_NOT_UNPACK)
             , m_LANG_need_to_be_unpack_count(nullopt)
-            , m_IR_unpack_all_counter_MUST_BE_CLEAR_FOR_REPL(nullopt)
         {
         }
         AstBase* AstFakeValueUnpack::make_dup(optional<AstBase*> exist_instance, ContinuesList& out_continues) const
@@ -1690,14 +1688,14 @@ namespace wo
             : AstBase(AST_VARIABLE_DEFINES)
             , m_definitions(item.m_definitions)
             , m_attribute(item.m_attribute)
-            , m_IR_static_init_flag_global_offset(nullopt)
+            , m_IR_static_init_flag(nullopt)
         {
         }
         AstVariableDefines::AstVariableDefines(const optional<AstDeclareAttribue*>& attribute)
             : AstBase(AST_VARIABLE_DEFINES)
             , m_definitions{}
             , m_attribute(attribute)
-            , m_IR_static_init_flag_global_offset(nullopt)
+            , m_IR_static_init_flag(nullopt)
         {
         }
         AstBase* AstVariableDefines::make_dup(optional<AstBase*> exist_instance, ContinuesList& out_continues) const
@@ -1792,7 +1790,6 @@ namespace wo
             , m_LANG_deferred_after_signature(false)
             , m_LANG_function_scope(nullopt)
             , m_LANG_extern_information(nullopt)
-            , m_IR_function_MUST_BE_CLEAR_FOR_REPL(nullopt)
         {
             wo_assert(body->node_type == AstBase::node_type_t::AST_EMPTY
                 || body->node_type == AstBase::node_type_t::AST_SCOPE
@@ -3064,7 +3061,7 @@ namespace wo
 
         ////////////////////////////////////////////////////////
 
-        AstValueIROpnum::AstValueIROpnum(const woort_IRValue* spec_opnum)
+        AstValueIROpnum::AstValueIROpnum(const woort_IRv2Value* spec_opnum)
             : AstValueBase(AST_VALUE_IR_OPNUM)
             , m_opnum(spec_opnum)
         {

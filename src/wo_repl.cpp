@@ -48,7 +48,7 @@ struct _wo_ReplSession
     optional<woort_REPLPrinter*> m_repl_printer;
 
     // Flat snapshot of ALL static storage slots from the last booted CodeEnv.
-    // m_static_values[i] is the runtime value at woort_IRStaticIndex i.
+    // m_static_values[i] is the runtime value at IRv2 static slot i.
     // Preserved across evals by bulk-reserving slots [0..N-1] in each new
     // IRCompiler, injecting the saved values into the new CodeEnv, then
     // re-snapshoting after boot. This uniformly handles globals, namespace-
@@ -56,6 +56,11 @@ struct _wo_ReplSession
     // tracking: symbols retain their m_IR_storage across evals, and the
     // reserved range keeps their indices valid.
     vector<woort_Value> m_static_values;
+
+    // The type of every slot m_static_values has an entry for, in the same
+    // order: a slot is reserved in the next eval with its type, which is what
+    // IRv2 selects instructions by.
+    std::vector<woort_IRv2Type> m_static_types;
 
     // CodeEnvs that introduced new static variables or script functions are
     // kept alive so that closures defined in prior lines remain callable and
@@ -372,7 +377,7 @@ wo_repl_result wo_repl_eval(
     // during this line's compilation will get indices >= N.
     const size_t carry_count = S->m_static_values.size();
     for (size_t i = 0; i < carry_count; ++i)
-        lc->m_ircontext.c().alloc_static();
+        lc->m_ircontext.c().global(S->m_static_types[i], nullptr);
 
     // --- 3. Reset scope stack to root ---
     while (lc->m_scope_stack.size() > 1)
@@ -477,6 +482,10 @@ wo_repl_result wo_repl_eval(
     // On success we can drop the lexer.
     lex.reset();
 
+    // The types of all static slots of this eval, carried-over ones first.
+    // Read before finalize(): the compiler does not survive the commit.
+    S->m_static_types = lc->m_ircontext.c().static_types();
+
     // --- 8. Finalize -> CodeEnv ---
     auto cenv_opt = lc->m_ircontext.finalize(lc->m_repl_context);
     if (!cenv_opt.has_value())
@@ -491,10 +500,14 @@ wo_repl_result wo_repl_eval(
     // prior evals find their persisted values.
     if (carry_count > 0)
     {
-        woort_CodeEnv_lock(cenv);
+        // Writing a static slot requires the GC scope.
+        const bool locked = woort_GC_sync_marking_lock();
+
         for (size_t i = 0; i < carry_count; ++i)
             woort_CodeEnv_set_static_value(cenv, (woort_IRStaticIndex)i, &S->m_static_values[i]);
-        woort_CodeEnv_unlock(cenv);
+
+        if (locked)
+            woort_GC_sync_marking_unlock();
     }
 
     // --- 10. Boot the CodeEnv on the session VM ---
@@ -539,15 +552,17 @@ wo_repl_result wo_repl_eval(
     // --- 11. Snapshot ALL static values from the booted CodeEnv ---
     // Read back every static slot (including newly declared ones) so the
     // full state is available for the next eval. Symbols retain their
-    // m_IR_storage across evals — no clearing needed.
-    woort_CodeEnv_lock(cenv);
+    // m_IR_storage across evals — no clearing needed. Reading a slot takes
+    // no lock.
     {
         const size_t total = woort_CodeEnv_get_static_storage_count(cenv);
+
+        wo_assert(total == S->m_static_types.size());
+
         S->m_static_values.resize(total);
         for (size_t i = 0; i < total; ++i)
             woort_CodeEnv_get_static_value(cenv, (woort_IRStaticIndex)i, &S->m_static_values[i]);
     }
-    woort_CodeEnv_unlock(cenv);
 
     // --- 12. Keep or drop CodeEnv ---
     // Only keep the CodeEnv if this eval introduced new static variables or

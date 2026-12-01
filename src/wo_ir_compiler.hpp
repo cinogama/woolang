@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstring>
+#include <memory>
 #include <optional>
-#include <stack>
 #include <string_view>
 #include <string>
 #include <vector>
@@ -10,6 +10,7 @@
 #include <unordered_map>
 
 #include "wo_const_string_pool.hpp"
+#include "woort_irv2.h"
 
 #ifndef WO_DISABLE_COMPILER
 namespace wo
@@ -18,6 +19,7 @@ namespace wo
     {
         class AstBase;
         struct AstValueFunction;
+        struct ConstantValue;
     }
 
     struct REPLContext;
@@ -49,62 +51,170 @@ struct std::hash<wo::NamedLabelInAst>
 
 namespace wo
 {
-    struct IRFunction
+    /*
+        A label. Until bind() it is only a placeholder: edges that jump to it are
+        recorded on the label and emitted when bind() creates its block. Blocks are
+        therefore created in source order: the fall-through path follows its
+        conditional branch, and the back edge of a loop jumps backwards.
+    */
+    struct IRLabel
     {
-        woort_IRFunction* m_irfunction;
-        std::unordered_map<NamedLabelInAst, woort_IRLabel*>
-            m_local_named_labels;
+        struct PendingEdge
+        {
+            woort_IRv2Block* m_from;
+
+            // The condition; null for an unconditional jump.
+            /* OPTIONAL */ const woort_IRv2Value* m_cond;
+
+            // Jump when the condition is true / false.
+            bool m_jump_if_true;
+
+            // The other end of a conditional jump: the block control goes to when
+            // the jump is not taken. It is laid out right after m_from.
+            /* OPTIONAL */ woort_IRv2Block* m_fallthrough;
+        };
+
+        // The block, once there is one: created by bind(), or earlier by once().
+        /* OPTIONAL */ woort_IRv2Block* m_block;
+
+        // Edges that are recorded but not emitted yet.
+        std::vector<PendingEdge> m_pending;
     };
 
+    /*
+        The IRv2 back end.
+        passir calls these in order: an instruction is appended to the current
+        block of the current function, a produced value is returned to the caller,
+        and calls and constructors take their argument as a list. Where the
+        operands are placed and which instruction is selected is decided by the
+        lowering of IRv2.
+    */
     class IRCompiler
     {
-        std::optional<woort_IRCompiler*> m_ircompiler;
+        struct IRFunction
+        {
+            woort_IRv2Function* m_function;
+
+            // The block being written. m_terminated is true once it ended (a jump
+            // that is not emitted yet counts): nothing more can be appended to it.
+            woort_IRv2Block* m_block;
+            bool m_terminated;
+
+            // Target blocks that once() built ahead of time: until they are bound,
+            // new blocks are inserted before them.
+            std::vector<IRLabel*> m_markers;
+
+            std::unordered_map<NamedLabelInAst, IRLabel*>
+                m_local_named_labels;
+            std::vector<std::unique_ptr<IRLabel>> m_labels;
+
+            // The labels are owned: a frame moves, it does not copy.
+            IRFunction() = default;
+            IRFunction(IRFunction&&) = default;
+            IRFunction& operator=(IRFunction&&) = default;
+            IRFunction(const IRFunction&) = delete;
+            IRFunction& operator=(const IRFunction&) = delete;
+        };
+
+        /* OPTIONAL */ woort_IRv2Compiler* m_compiler;
+
+        std::vector<IRFunction> m_current_functions_stack;
+        std::unordered_map<woort_IRv2Function*, woort_IRv2Block*> m_entry_blocks;
+
+        // What each function returns: a block that cannot continue ends with
+        // a return, which has to carry a value of that type.
+        std::unordered_map<woort_IRv2Function*, woort_IRv2Type> m_return_types;
+
+        // Script functions: one IRv2 function per AstValueFunction and compile.
+        std::unordered_map<ast::AstValueFunction*, woort_IRv2Function*>
+            m_script_functions;
+
+        // Static slots are numbered in order of creation; the index is the one
+        // the CodeEnv gets.
+        std::vector<woort_IRv2Global*> m_globals;
+        std::vector<woort_IRv2Type> m_global_types;
+
+        // The declared type of every variable: a value stored into it takes that type.
+        std::unordered_map<const woort_IRv2Variable*, woort_IRv2Type> m_variable_types;
+
+        // Constant pool slots the caller fills after finish().
+        struct RawSlot
+        {
+            enum class Kind
+            {
+                NATIVE,             // set_const_extern_function: a native call target
+                EXTERN_CLOSURE,     // set_const_extern_closure: an extern function used as a value
+                PRIOR_FUNCTION,     // set_const_script_closure: a script function of a prior REPL eval
+            };
+
+            Kind m_kind = Kind::NATIVE;
+            woort_IRConstantIndex m_index = 0;
+            woort_NativeFunction m_native = nullptr;
+            std::string m_library_name;
+            std::string m_symbol_name;
+            const woort_Bytecode* m_address = nullptr;
+        };
+
+        std::vector<RawSlot> m_raw_slots;
+
+        // The values handed out by the const_* functions, so that boxing one
+        // stays a constant.
+        std::unordered_set<const woort_IRv2Value*> m_constants;
+
+        // The spreads built so far: a spread has no type of its own, which is
+        // what tells a value list that a value stands for several.
+        std::unordered_set<const woort_IRv2Value*> m_spreads;
+        std::unordered_map<woort_NativeFunction, woort_IRConstantIndex>
+            m_native_slots;
+        std::unordered_map<woort_NativeFunction, woort_IRConstantIndex>
+            m_extern_closure_slots;
+        std::unordered_map<const woort_Bytecode*, woort_IRConstantIndex>
+            m_prior_function_slots;
+
+        // Loaded extern library handles for lifecycle binding to CodeEnv
+        std::unordered_set<woort_Dylib*> m_loaded_extern_libs;
 
         IRCompiler(const IRCompiler&) = delete;
         IRCompiler(IRCompiler&&) = delete;
         IRCompiler& operator = (const IRCompiler&) = delete;
         IRCompiler& operator = (IRCompiler&&) = delete;
 
-        std::optional<woort_IRFunction*> m_entry_function;
-        std::vector<IRFunction> m_current_functions_stack;
+        // A new block of the current function, before the innermost marker if any.
+        // Abandons the compiler on out-of-memory.
+        /* OPTIONAL */ woort_IRv2Block* _new_block();
 
-        // Constant context
-        std::unordered_map<woort_Int, woort_IRConstantIndex>
-            m_nil_bool_int_handle_imm_pool;
-        std::unordered_map<woort_Int, woort_IRConstantIndex>
-            m_boxed_int_imm_pool;
-        std::optional<woort_IRConstantIndex> m_boxed_true_imm;
-        std::optional<woort_IRConstantIndex> m_boxed_false_imm;
-        std::unordered_map<woort_Real, woort_IRConstantIndex>
-            m_real_imm_pool;
-        std::unordered_map<woort_Real, woort_IRConstantIndex>
-            m_boxed_real_imm_pool;
-        std::unordered_map<wo_pstring_t, woort_IRConstantIndex>
-            m_string_imm_pool;
-        std::unordered_map<ast::AstValueFunction*, woort_IRConstantIndex>
-            m_closure_imm_pool;
-        std::unordered_map<ast::AstValueFunction*, woort_IRConstantIndex>
-            m_function_imm_pool;
-        // Direct extern function constants: constant index → native function
-        // pointer. Applied during commit() via woort_CodeEnv_set_const_extern_function.
-        // Used for compiler-internal calls to builtin functions (e.g. REPL echo)
-        // that bypass the normal AstValueFunction extern resolution path.
-        std::unordered_map<woort_NativeFunction, woort_IRConstantIndex>
-            m_direct_extern_function_imm_pool;
+        // The block instructions go to: the current one, or a fresh (unreachable)
+        // one when the current block already ended.
+        /* OPTIONAL */ woort_IRv2Block* _live_block();
 
-        std::unordered_map<std::string, woort_IRConstantIndex>
-            m_extern_symbols;
+        IRLabel* _new_label();
 
-        // Loaded extern library handles for lifecycle binding to CodeEnv
-        std::unordered_set<woort_Dylib*> m_loaded_extern_libs;
+        // Emits the edges recorded on the label, once it has a block.
+        void _resolve(IRLabel* label);
 
-        struct TupleImm
-        {
-            woort_IRConstantIndex m_idx;
-            std::vector<woort_IRConstantIndex> m_fields;
-        };
-        std::map<ast::ConstantValue::StructStorage, TupleImm> m_tuple_imm_pool;
-        std::vector<TupleImm*> m_ordered_tuple_imm_list;
+        // Jumps to the target when cond is null, or when cond has the given value.
+        void _branch(
+            /* OPTIONAL */ const woort_IRv2Value* cond,
+            bool jump_if_true,
+            IRLabel* target);
+
+        /* OPTIONAL */ const woort_IRv2Value* _const_raw(woort_IRConstantIndex index, woort_IRv2Type type);
+
+        // The values of a list without the empty entries. False when a value is
+        // neither typed nor a spread, which is a mistake of the caller: the
+        // compiler is abandoned then.
+        bool _collect(
+            std::vector<const woort_IRv2Value*>& out,
+            const std::vector<const woort_IRv2Value*>& values);
+
+        // Reserves a constant pool slot of the given kind. Abandons on out-of-memory.
+        bool _add_raw_slot(
+            RawSlot::Kind kind,
+            woort_NativeFunction function,
+            const char* library_name,
+            const char* symbol_name,
+            const woort_Bytecode* address,
+            woort_IRConstantIndex& out_index);
 
     public:
         IRCompiler();
@@ -116,261 +226,281 @@ namespace wo
     public:
         bool is_abondoned() const;
 
-        woort_IRFunction* push_function(uint32_t param_count, uint32_t captured_count);
-        void set_entry_function(woort_IRFunction* f);
+        /* ========== Functions ========== */
+
+        // Adds a function (its entry block only). Does not change the current function.
+        /* OPTIONAL */ woort_IRv2Function* new_function(
+            /* OPTIONAL */ const char* name,
+            const std::vector<woort_IRv2Type>& param_types,
+            bool variadic,
+            const std::vector<woort_IRv2Type>& captured_types,
+            woort_IRv2Type return_type);
+
+        // The IRv2 function built for a script function; null if there is none in
+        // this compile.
+        /* OPTIONAL */ woort_IRv2Function* find_function(ast::AstValueFunction* func);
+        void add_function(ast::AstValueFunction* func, woort_IRv2Function* ir_function);
+
+        // Continues a function built by new_function(), until pop_function().
+        void push_function(woort_IRv2Function* ir_function);
         void pop_function();
 
-        woort_IRConstantIndex alloc_constant();
-        woort_IRStaticIndex alloc_static();
+        // The entry function: published as WOORT_DEFAULT_ENTRY, which woort_bootup() invokes.
+        void set_entry(woort_IRv2Function* ir_function);
+
+        // Publishes a function as an extern constant of the CodeEnv.
+        void export_function(woort_IRv2Function* ir_function, std::string_view symbol);
 
         std::optional<woort_CodeEnv*> commit(const std::optional<REPLContext*>& repl_ctx);
-        const woort_Bytecode* get_function(woort_CodeEnv* cenv, woort_IRFunction* irfunc);
-        void register_extern_symbols(std::string_view name, woort_IRConstantIndex cidx);
         void add_extern_lib(woort_Dylib* lib);
 
-    public:
-        const woort_IRValue* fetch_constant(woort_IRConstantIndex cidx);
-        woort_IRValue* new_value();
-        const woort_IRValue* argument(uint32_t aidx);
-        const woort_IRValue* captured(uint32_t aidx);
+        /* ========== Types ========== */
 
-        void record_local_var(const char* name, woort_IRValue* v);
-        void record_static_var(const char* name, woort_IRStaticIndex idx);
+        // Presents a value as a value of another type. Only conversions that
+        // cost nothing are done (INT, HANDLE, BOOL and NIL among each other, to
+        // INT or HANDLE); otherwise the value is returned as it is and a type
+        // that really does not fit is reported by the assertions of IRv2.
+        /* OPTIONAL */ const woort_IRv2Value* convert(
+            const woort_IRv2Value* value,
+            woort_IRv2Type type);
 
-        woort_IRLabel* new_label();
-        woort_IRLabel* named_label(ast::AstBase* ast, const char* label_name);
+        // Boxes a value: BOXDYN for the integer family and REAL, a free change
+        // of type for everything else. A constant is boxed as a constant.
+        /* OPTIONAL */ const woort_IRv2Value* box(const woort_IRv2Value* value);
 
-        void mov(woort_IRValue* dst, const woort_IRValue* src);
-        void load(woort_IRValue* dst, woort_IRStaticIndex src);
-        void store(woort_IRStaticIndex dst, const woort_IRValue* src);
+        /* ========== Constants ========== */
+
+        /* OPTIONAL */ const woort_IRv2Value* const_int(woort_Int value);
+        /* OPTIONAL */ const woort_IRv2Value* const_handle(woort_Handle value);
+        /* OPTIONAL */ const woort_IRv2Value* const_real(woort_Real value);
+        /* OPTIONAL */ const woort_IRv2Value* const_bool(bool value);
+        /* OPTIONAL */ const woort_IRv2Value* const_nil();
+        /* OPTIONAL */ const woort_IRv2Value* const_string(std::string_view utf8);
+
+        // The boxed form of an integer family, REAL or NIL constant. box() for
+        // the others.
+        /* OPTIONAL */ const woort_IRv2Value* const_box(const woort_IRv2Value* value);
+
+        // A NIL, BOOL, INTEGER, HANDLE, REAL or PSTRING constant. For a function
+        // see extern_closure(), prior_function() and mkclosure(); LangContext
+        // builds a struct constant from its fields with const_struct().
+        /* OPTIONAL */ const woort_IRv2Value* const_value(const ast::ConstantValue& constant);
+
+        // A STRUCT constant: fields[i] is field i. Every field has to be a
+        // constant of this compiler (is_constant()): a slot of add_constant()
+        // is written after finish(), when the struct has been built already.
+        /* OPTIONAL */ const woort_IRv2Value* const_struct(const std::vector<const woort_IRv2Value*>& fields);
+
+        // Whether the value came out of a const_* function, const_struct() and
+        // const_closure() included. A value bound to a slot of add_constant()
+        // did not.
+        bool is_constant(const woort_IRv2Value* value) const;
+
+        // A native function as a call target. library_name / symbol_name let a
+        // saved binary resolve it again by name; both may be null.
+        /* OPTIONAL */ woort_IRv2Native* native(
+            woort_NativeFunction function,
+            woort_IRv2Type return_type,
+            /* OPTIONAL */ const char* library_name,
+            /* OPTIONAL */ const char* symbol_name);
+
+        // An extern function as a value.
+        /* OPTIONAL */ const woort_IRv2Value* extern_closure(
+            woort_NativeFunction function,
+            /* OPTIONAL */ const char* library_name,
+            /* OPTIONAL */ const char* symbol_name);
+
+        // A script function of a prior eval (another CodeEnv) as a value.
+        /* OPTIONAL */ const woort_IRv2Value* prior_function(const woort_Bytecode* address);
+
+        /* ========== Static Storage and Variables ========== */
+
+        // A static slot, numbered in order of creation. It starts out nil.
+        /* OPTIONAL */ woort_IRv2Global* global(woort_IRv2Type type, /* OPTIONAL */ const char* name);
+
+        // The slot with an IRv2 index, for a Storage that only keeps the index.
+        /* OPTIONAL */ woort_IRv2Global* global_at(woort_IRStaticIndex index);
+
+        // The index of a slot: what woort_CodeEnv_set_static_value() and
+        // woort_CodeEnv_get_static_value() take.
+        woort_IRStaticIndex global_index(const woort_IRv2Global* g);
+
+        // The types of all slots so far, by index: what the next REPL eval
+        // reserves them with.
+        const std::vector<woort_IRv2Type>& static_types() const
+        {
+            return m_global_types;
+        }
+
+        // Declares a mutable local of the current function. Emits nothing.
+        /* OPTIONAL */ woort_IRv2Variable* variable(woort_IRv2Type type, /* OPTIONAL */ const char* name);
+
+        /* ========== Values ========== */
+
+        /* OPTIONAL */ const woort_IRv2Value* param(uint32_t index);
+        /* OPTIONAL */ const woort_IRv2Value* capture(uint32_t index);
+
+        /* OPTIONAL */ const woort_IRv2Value* load(const woort_IRv2Global* g);
+        bool store(const woort_IRv2Global* g, const woort_IRv2Value* value);
+        /* OPTIONAL */ const woort_IRv2Value* load_var(const woort_IRv2Variable* v);
+        bool store_var(const woort_IRv2Variable* v, const woort_IRv2Value* value);
 
         /* --- PValue (mutable pointer-box) --- */
-        void mkpvalue(woort_IRValue* dst, const woort_IRValue* src);
-        void loadpvalue(woort_IRValue* dst, const woort_IRValue* ptr);
-        void storepvalue(const woort_IRValue* ptr, const woort_IRValue* src);
+        /* OPTIONAL */ const woort_IRv2Value* mkpvalue(const woort_IRv2Value* src);
+        /* OPTIONAL */ const woort_IRv2Value* loadpvalue(const woort_IRv2Value* ptr, woort_IRv2Type type);
+        bool storepvalue(const woort_IRv2Value* ptr, const woort_IRv2Value* src);
 
-        void pushchk(const woort_IRValue* src);
-        void pushstaticchk(woort_IRStaticIndex static_src);
-        void popr(uint32_t count);
-        void poprs(const woort_IRValue* count_src);
+        /* --- Arithmetic --- */
+        /* OPTIONAL */ const woort_IRv2Value* add(const woort_IRv2Value* a, const woort_IRv2Value* b);
+        /* OPTIONAL */ const woort_IRv2Value* sub(const woort_IRv2Value* a, const woort_IRv2Value* b);
+        /* OPTIONAL */ const woort_IRv2Value* mul(const woort_IRv2Value* a, const woort_IRv2Value* b);
+
+        // The check before an integer division or remainder is inserted by IRv2.
+        /* OPTIONAL */ const woort_IRv2Value* div(const woort_IRv2Value* a, const woort_IRv2Value* b);
+        /* OPTIONAL */ const woort_IRv2Value* mod(const woort_IRv2Value* a, const woort_IRv2Value* b);
+        /* OPTIONAL */ const woort_IRv2Value* neg(const woort_IRv2Value* src);
+
+        /* --- Comparison and Logic --- */
+        /* OPTIONAL */ const woort_IRv2Value* cmp(
+            woort_IRv2Predicate predicate,
+            const woort_IRv2Value* a,
+            const woort_IRv2Value* b);
+        /* OPTIONAL */ const woort_IRv2Value* not_(const woort_IRv2Value* src);
 
         /* --- Type Conversions --- */
-        void itor(woort_IRValue* dst, const woort_IRValue* src);
-        void itos(woort_IRValue* dst, const woort_IRValue* src);
-        void rtoi(woort_IRValue* dst, const woort_IRValue* src);
-        void rtos(woort_IRValue* dst, const woort_IRValue* src);
-        void caststo(woort_IRValue* dst, const woort_IRValue* src, woort_BoxValueType t);
-        void castsfrom(woort_IRValue* dst, const woort_IRValue* src, woort_BoxValueType t);
-        void castdyn(woort_IRValue* dst, const woort_IRValue* src, woort_BoxValueType t);
-        void assertdyn(const woort_IRValue* src, woort_BoxValueType t);
+        /* OPTIONAL */ const woort_IRv2Value* cast(const woort_IRv2Value* src, woort_IRv2Type type);
+        /* OPTIONAL */ const woort_IRv2Value* unbox(const woort_IRv2Value* src, woort_IRv2Type type);
+        /* OPTIONAL */ const woort_IRv2Value* check(const woort_IRv2Value* src, woort_IRv2Type type);
+        bool assert_type(const woort_IRv2Value* src, woort_IRv2Type type);
+
+        /* --- Index --- */
+        // container: a VEC, MAP, STRUCT or STRING value; the index of a STRUCT
+        // must be a constant. type is the type of the value read: an element is
+        // unboxed when that is INT, HANDLE, REAL or BOOL, and is read as its box
+        // otherwise.
+        /* OPTIONAL */ const woort_IRv2Value* get(
+            woort_IRv2Type type,
+            const woort_IRv2Value* container,
+            const woort_IRv2Value* index);
+
+        // Overwrites an element, a value under a key or a field. The key of a
+        // MAP must exist; set_or_insert() adds it.
+        bool set(const woort_IRv2Value* c, const woort_IRv2Value* idx, const woort_IRv2Value* val);
+        bool set_or_insert(const woort_IRv2Value* c, const woort_IRv2Value* idx, const woort_IRv2Value* val);
+
+        /* --- Spread --- */
+        // The first count elements of a vector, as separate values. count is at
+        // most 255. boxed: pass every element as its DYN box.
+        /* OPTIONAL */ const woort_IRv2Value* spread(const woort_IRv2Value* vector, uint32_t count, bool boxed);
+
+        // All the elements of a vector: the first fixed_count ones unboxed, the
+        // rest boxed. Only valid as the last item of an argument list.
+        /* OPTIONAL */ const woort_IRv2Value* spread_rest(const woort_IRv2Value* vector, uint32_t fixed_count);
+
+        // The fields of a struct as separate values: field i is passed with type field_types[i].
+        /* OPTIONAL */ const woort_IRv2Value* spread_struct(
+            const woort_IRv2Value* structure,
+            const std::vector<woort_IRv2Type>& field_types);
+
+        /* --- Containers --- */
+        // Elements and keys are boxed by the lowering; a null entry is skipped.
+        /* OPTIONAL */ const woort_IRv2Value* mkvec(const std::vector<const woort_IRv2Value*>& elements);
+
+        // items: keys and values one after the other, k0, v0, k1, v1, ...
+        /* OPTIONAL */ const woort_IRv2Value* mkmap(const std::vector<const woort_IRv2Value*>& items);
+
+        // fields[i] is field i, stored as given.
+        /* OPTIONAL */ const woort_IRv2Value* mkstruct(const std::vector<const woort_IRv2Value*>& fields);
+        /* OPTIONAL */ const woort_IRv2Value* mkunion(const woort_IRv2Value* payload, uint32_t union_id);
 
         /* --- Function Calls --- */
-        void callnwo(woort_IRConstantIndex target, uint32_t argc, const std::optional<woort_IRValue*>& dst);
-        void callnfp(woort_IRConstantIndex target, uint32_t argc, const std::optional<woort_IRValue*>& dst);
-        void callnjit(woort_IRConstantIndex target, uint32_t argc, const std::optional<woort_IRValue*>& dst);
-        void call(const woort_IRValue* func_val, uint32_t argc, const std::optional<woort_IRValue*>& dst);
-        void packarg(woort_IRValue* dst, uint16_t named_param_count);
+        // Calls a script function of this compile. The count argument of a
+        // variadic callee is added by IRv2; the extra arguments are DYN.
+        /* OPTIONAL */ const woort_IRv2Value* call(
+            const woort_IRv2Function* target,
+            const std::vector<const woort_IRv2Value*>& args);
 
-        /* --- Closures / Containers --- */
-        void mkclosure(woort_IRValue* dst, uint32_t elem_count, woort_IRConstantIndex func_idx);
-        void mkvec(woort_IRValue* dst, uint32_t elem_count);
-        void mkmap(woort_IRValue* dst, uint32_t kvpair_count);
-        void mkstruct(woort_IRValue* dst, uint32_t elem_count);
-        void mkunion(woort_IRValue* dst, const woort_IRValue* src, uint32_t union_id);
+        // Calls a closure value; the result has result_type. The count argument
+        // of a variadic callee (the number of arguments after it) is args[0] and
+        // is the caller's job. With a run-time spread IRv2 computes it instead:
+        // do not pass one then.
+        /* OPTIONAL */ const woort_IRv2Value* call_value(
+            const woort_IRv2Value* func_val,
+            woort_IRv2Type result_type,
+            const std::vector<const woort_IRv2Value*>& args);
 
-        /* --- Dynamic Typing --- */
-        void boxdyn(woort_IRValue* dst, uint8_t typ, const woort_IRValue* src);
-        void unboxdyn(woort_IRValue* dst, uint8_t typ, const woort_IRValue* src);
-        void checkdyn(woort_IRValue* dst, uint8_t typ, const woort_IRValue* src);
-        void pushboxdyn(uint8_t typ, const woort_IRValue* src);
+        // Calls a native function. The arguments are passed as they are.
+        /* OPTIONAL */ const woort_IRv2Value* call_native(
+            const woort_IRv2Native* target,
+            const std::vector<const woort_IRv2Value*>& args);
 
-        /* --- Integer Arithmetic --- */
-        void addi(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void subi(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void muli(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void divi(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void modi(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void negi(woort_IRValue* dst, const woort_IRValue* src);
-        void chkdivil(const woort_IRValue* a);
-        void chkdivir(const woort_IRValue* a);
-        void chkdivirz(const woort_IRValue* a);
-        void chkdivilr(const woort_IRValue* a, const woort_IRValue* b);
+        // Collects the extra arguments of the current (variadic) function into a vector.
+        /* OPTIONAL */ const woort_IRv2Value* packargs();
 
-        /* --- Integer Comparison --- */
-        void lti(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void gti(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void lei(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void gei(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void eqi(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void nei(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
+        // captures[i] is what capture(i) yields inside the function.
+        /* OPTIONAL */ const woort_IRv2Value* mkclosure(
+            const woort_IRv2Function* function,
+            const std::vector<const woort_IRv2Value*>& captures);
 
-        /* --- Real Arithmetic --- */
-        void addr(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void subr(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void mulr(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void divr(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void modr(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void negr(woort_IRValue* dst, const woort_IRValue* src);
-
-        /* --- Real Comparison --- */
-        void ltr(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void gtr(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void ler(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void ger(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void eqr(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void ner(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-
-        /* --- String --- */
-        void adds(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void lts(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void gts(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void les(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void ges(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void eqs(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void nes(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-
-        /* --- Logical --- */
-        void land(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void lor(woort_IRValue* dst, const woort_IRValue* a, const woort_IRValue* b);
-        void lnot(woort_IRValue* dst, const woort_IRValue* src);
-
-        /* --- Index Load --- */
-        void ldidvec(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-        void ldidvecx(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-        void ldidstruct(woort_IRValue* dst, const woort_IRValue* container, uint32_t idx);
-        void ldidstring(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-        void ldiddicti(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-        void ldiddictr(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-        void ldiddictb(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-        void ldiddictx(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-        void ldiddictix(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-        void ldiddictrx(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-        void ldiddictbx(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-        void ldiddictxx(woort_IRValue* dst, const woort_IRValue* container, const woort_IRValue* idx);
-
-        /* --- Index Store --- */
-        void stidveci(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidvecr(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidvecb(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidvecx(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-
-        void stiddictii(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictir(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictib(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictix(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictri(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictrr(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictrb(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictrx(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictbi(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictbr(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictbb(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictbx(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictxi(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictxr(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictxb(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stiddictxx(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapii(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapir(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapib(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapix(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapri(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmaprr(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmaprb(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmaprx(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapbi(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapbr(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapbb(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapbx(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapxi(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapxr(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapxb(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidmapxx(const woort_IRValue* c, const woort_IRValue* idx, const woort_IRValue* val);
-        void stidstruct(const woort_IRValue* c, uint32_t idx, const woort_IRValue* val);
-
-        /* --- Unpacking --- */
-        void unpackvec(uint8_t count, const woort_IRValue* val);
-        void unpackvecx(uint8_t count, const woort_IRValue* val);
-        void unpackvecall(woort_IRValue* dst, uint8_t count, const woort_IRValue* val);
-        void unpackvecxall(woort_IRValue* dst, uint8_t count, const woort_IRValue* val);
-
-        /* --- Struct Field Push to Stack --- */
-        void pushidstruct(const woort_IRValue* src, uint32_t idx);
-        void pushidstboxi(const woort_IRValue* src, uint32_t idx);
-        void pushidstboxr(const woort_IRValue* src, uint32_t idx);
-        void pushidstboxb(const woort_IRValue* src, uint32_t idx);
+        // The closure of a function that captures nothing: a constant.
+        /* OPTIONAL */ const woort_IRv2Value* const_closure(const woort_IRv2Function* function);
 
         /* --- Atomic --- */
-        void astore(woort_IRStaticIndex idx, const woort_IRValue* src);
-        void aload(woort_IRValue* dst, woort_IRStaticIndex idx);
-        void cas(woort_IRStaticIndex idx, woort_IRValue* expected, const woort_IRValue* desired);
+        bool astore(const woort_IRv2Global* g, const woort_IRv2Value* src);
+        /* OPTIONAL */ const woort_IRv2Value* aload(const woort_IRv2Global* g);
+        bool cas(const woort_IRv2Global* g, const woort_IRv2Value* expected, const woort_IRv2Value* desired);
+
+        /*
+            Once-only initialization. flag: 0 uninitialized, 1 being initialized
+            by another thread, 2 initialized.
+            - 2: control jumps to target.
+            - 0: the flag becomes 1 and control continues with the next
+              instruction, which is expected to initialize and to store 2.
+            - 1: wait for 2, then jump to target.
+            The block of target is built here and laid out after the initialization.
+        */
+        bool once(const woort_IRv2Global* flag, IRLabel* target);
 
         /* --- Control Flow --- */
-        void bind(woort_IRLabel* label);
-        void jmp(woort_IRLabel* target);
-        void jifinited(woort_IRStaticIndex cond_idx, woort_IRLabel* target);
-        void jcc(const woort_IRValue* cond, woort_IRLabel* target);
-        void jccz(const woort_IRValue* cond, woort_IRLabel* target);
-        void jcc_lt(const woort_IRValue* a, const woort_IRValue* b, woort_IRLabel* target);
-        void jcc_le(const woort_IRValue* a, const woort_IRValue* b, woort_IRLabel* target);
-        void jcc_eq(const woort_IRValue* a, const woort_IRValue* b, woort_IRLabel* target);
-        void jcc_gt(const woort_IRValue* a, const woort_IRValue* b, woort_IRLabel* target);
-        void jcc_ge(const woort_IRValue* a, const woort_IRValue* b, woort_IRLabel* target);
-        void jcc_ne(const woort_IRValue* a, const woort_IRValue* b, woort_IRLabel* target);
+        IRLabel* new_label();
+        IRLabel* named_label(ast::AstBase* ast, const char* label_name);
+
+        void bind(IRLabel* label);
+        void jmp(IRLabel* target);
+
+        // Jumps to target when cond is true / false; otherwise execution continues.
+        void jcc(const woort_IRv2Value* cond, IRLabel* target);
+        void jccz(const woort_IRv2Value* cond, IRLabel* target);
+
+        // Jumps to target when "a predicate b" holds.
+        void jcc_cmp(
+            woort_IRv2Predicate predicate,
+            const woort_IRv2Value* a,
+            const woort_IRv2Value* b,
+            IRLabel* target);
 
         /* --- Return --- */
-        void ret(const woort_IRValue* val);
-        void ret_void();
+        // A value of the given type for a return that is never reached: a
+        // constant wherever that is free, otherwise nil cast at run time. For
+        // a type that is no value (VOID) there is none.
+        /* OPTIONAL */ const woort_IRv2Value* never_read_value(woort_IRv2Type type);
 
-        /* --- Imm load helper */
-        woort_IRConstantIndex imm_int(woort_Int val);
-        woort_IRConstantIndex imm_box_int(woort_Int val);
-        woort_IRConstantIndex imm_real(woort_Real val);
-        woort_IRConstantIndex imm_box_real(woort_Real val);
-        woort_IRConstantIndex imm_box_bool(bool val);
-        woort_IRConstantIndex imm_string(wo_pstring_t val);
-        woort_IRConstantIndex imm_closure(ast::AstValueFunction* val);
-        woort_IRConstantIndex imm_function(ast::AstValueFunction* val);
-
-        woort_IRConstantIndex imm_nil();
-        woort_IRConstantIndex imm_bool(bool val);
-        woort_IRConstantIndex imm_handle(woort_Handle handle);
-        woort_IRConstantIndex imm_box_handle(woort_Handle handle);
-
-        const woort_IRValue* load_imm_int(woort_Int val);
-        const woort_IRValue* load_imm_box_int(woort_Int val);
-        const woort_IRValue* load_imm_real(woort_Real val);
-        const woort_IRValue* load_imm_box_real(woort_Real val);
-        const woort_IRValue* load_imm_box_bool(bool val);
-        const woort_IRValue* load_imm_string(wo_pstring_t val);
-        const woort_IRValue* load_imm_closure(ast::AstValueFunction* val);
-        const woort_IRValue* load_imm_function(ast::AstValueFunction* val);
-
-        const woort_IRValue* load_imm_nil();
-        const woort_IRValue* load_imm_bool(bool val);
-        const woort_IRValue* load_imm_handle(woort_Handle handle);
-        const woort_IRValue* load_imm_box_handle(woort_Handle handle);
-
-        woort_IRConstantIndex imm_const(
-            const ast::ConstantValue& constant);
-        woort_IRConstantIndex imm_box_const(
-            const ast::ConstantValue& constant);
-        woort_IRConstantIndex imm_extern_function(
-            woort_NativeFunction native_func);
-        const woort_IRValue* load_imm_const(
-            const ast::ConstantValue& constant);
-        const woort_IRValue* load_imm_box_const(
-            const ast::ConstantValue& constant);
+        // value has the return type of the function, and is null when that is
+        // VOID. Does nothing when the current block already ended.
+        void ret(/* OPTIONAL */ const woort_IRv2Value* val);
 
         /* --- Debug --- */
         void nop();
         void debugtrap();
-        void panic(const woort_IRValue* msg);
+
+        // Aborts the program with the message. Nothing runs after it, so the
+        // current block ends here: the panic is followed by a return of a value
+        // nobody reads.
+        void panic(const woort_IRv2Value* msg);
 
         /* --- Source Location --- */
         void push_srcloc(const ast::AstBase* node);
         void pop_srcloc();
-
     };
 }
 #endif
