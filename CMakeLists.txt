@@ -47,23 +47,19 @@ target_include_directories(woolang_options INTERFACE "include")
 
 if (WO_USE_WOORT_DIRECTLY)
     if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/woort/.git")
-        # IRv2 is not in a WooRT release yet: the compiler is built against the
-        # 3rd/woort checkout as it is. Sync it to the release branch again once
-        # a release with woort_irv2.h is out.
+        message(STATUS "WooRT already exists, syncing to the latest release branch.")
 
-        # message(STATUS "WooRT already exists, syncing to the latest release branch.")
+        execute_process(
+            COMMAND git fetch origin +refs/heads/release:refs/remotes/origin/release
+            COMMAND git checkout -f -B release origin/release
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/3rd/woort
+            RESULTS_VARIABLE WO_WOORT_SYNC_RESULTS)
 
-        # execute_process(
-        #     COMMAND git fetch origin +refs/heads/release:refs/remotes/origin/release
-        #     COMMAND git checkout -f -B release origin/release
-        #     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/3rd/woort
-        #     RESULTS_VARIABLE WO_WOORT_SYNC_RESULTS)
-
-        # if ("${WO_WOORT_SYNC_RESULTS}" STREQUAL "0;0")
+        if ("${WO_WOORT_SYNC_RESULTS}" STREQUAL "0;0")
             set(WO_CLONE_WOORT_RESULT 0)
-        # else()
-        #     set(WO_CLONE_WOORT_RESULT 1)
-        # endif()
+        else()
+            set(WO_CLONE_WOORT_RESULT 1)
+        endif()
     else()
         message(STATUS "Fetching WooRT.")
 
