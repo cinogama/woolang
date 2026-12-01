@@ -1,0 +1,188 @@
+import pkg::std;
+import pkg::dumpling;
+import smoke_v116_tool;
+
+/* REPL echo of aggregate values.
+
+   The REPL prints the value of a bare expression through its printer, and
+   dumpling hands that text back from `Repl::eval`, so the echo can be
+   compared with what it should be. A tuple, a struct or a union is displayed
+   by reading its parts out of the value, and so is an array or a dict whose
+   element type contains one. The value the echo starts from is boxed, and so
+   is a part read out of an array or a dict unless it is a primitive; reading
+   into a value takes it as what its type says, not as the box it came in. */
+
+namespace smoke_v116_repl
+{
+    func test_scalars()
+    {
+        let repl = dumpling::Repl::create();
+
+        // Nothing to read into: printed the way they always were.
+        test_assure(repl_echo(repl, "1 + 2", "3"));
+        test_assure(repl_echo(repl, "\"s\"", "\"s\""));
+        test_assure(repl_echo(repl, "3.5", "3.5"));
+        test_assure(repl_echo(repl, "nil", "nil"));
+        test_assure(repl_echo(repl, "true", "true"));
+        test_assure(repl_echo(repl, "[1, 2]", "[1, 2]"));
+
+        do repl->close();
+    }
+
+    func test_tuples()
+    {
+        let repl = dumpling::Repl::create();
+
+        test_assure(repl_echo(repl, "(1, 2, 3)", "(1, 2, 3)"));
+        // Parts that are read into themselves, and a part that is not.
+        test_assure(repl_echo(repl, "(1, (2, 3))", "(1, (2, 3))"));
+        test_assure(repl_echo(repl, "([1, 2], 3)", "([1, 2], 3)"));
+
+        // The same value named by a variable.
+        test_assure(repl_declares(repl, "let repl_tuple = (1, (2, 3));"));
+        test_assure(repl_echo(repl, "repl_tuple", "(1, (2, 3))"));
+
+        // Tuples read out of an array, a vector and a dict.
+        test_assure(repl_echo(repl, "[(1, 2), (3, 4)]", "[(1, 2), (3, 4)]"));
+        test_assure(repl_echo(repl, "[[(1, 2)], [(3, 4)]]", "[[(1, 2)], [(3, 4)]]"));
+        test_assure(repl_declares(repl, "let repl_tuples = [(1, 2), (3, 4)]mut;"));
+        test_assure(repl_echo(repl, "repl_tuples", "[(1, 2), (3, 4)]"));
+        test_assure(repl_echo(repl, "{[\"k\"] = (1, 2)}", "{\"k\": (1, 2)}"));
+
+        do repl->close();
+    }
+
+    func test_structs()
+    {
+        let repl = dumpling::Repl::create();
+
+        test_assure(repl_declares(repl,
+            "type ReplPoint: struct{ x: int, y: string };"));
+        test_assure(repl_echo(repl, "ReplPoint{x = 5, y = \"hi\"}",
+            "struct{x = 5, y = \"hi\"}"));
+
+        // Members in the order they are declared, read into when they are
+        // aggregates themselves; the same values read out of an array and a
+        // dict.
+        test_assure(repl_declares(repl,
+            "type ReplBox: struct{ point: ReplPoint, points: array<ReplPoint> };"));
+        test_assure(repl_declares(repl,
+            "let repl_box = ReplBox{point = ReplPoint{x = 1, y = \"a\"}, points = [ReplPoint{x = 2, y = \"b\"}]};"));
+        test_assure(repl_echo(repl, "repl_box",
+            "struct{point = struct{x = 1, y = \"a\"}, points = [struct{x = 2, y = \"b\"}]}"));
+        test_assure(repl_echo(repl,
+            "[ReplPoint{x = 1, y = \"a\"}, ReplPoint{x = 2, y = \"b\"}]",
+            "[struct{x = 1, y = \"a\"}, struct{x = 2, y = \"b\"}]"));
+        test_assure(repl_echo(repl, "{[\"p\"] = ReplPoint{x = 1, y = \"a\"}}",
+            "{\"p\": struct{x = 1, y = \"a\"}}"));
+
+        // A tuple and a dict of tuples as members.
+        test_assure(repl_declares(repl,
+            "type ReplDeep: struct{ inner: (int, array<int>), table: dict<string, (int, int)> };"));
+        test_assure(repl_declares(repl,
+            "let repl_deep = ReplDeep{inner = (1, [2, 3]), table = {[\"a\"] = (4, 5)}};"));
+        test_assure(repl_echo(repl, "repl_deep",
+            "struct{inner = (1, [2, 3]), table = {\"a\": (4, 5)}}"));
+
+        // The value of a function call.
+        test_assure(repl_declares(repl,
+            "func repl_make_point() { return ReplPoint{x = 9, y = \"z\"}; }"));
+        test_assure(repl_echo(repl, "repl_make_point()", "struct{x = 9, y = \"z\"}"));
+
+        do repl->close();
+    }
+
+    func test_unions()
+    {
+        let repl = dumpling::Repl::create();
+
+        test_assure(repl_declares(repl,
+            "union ReplShape { None, Size(int), At((int, int)) }"));
+
+        // The label, then the item; an item that is read into itself.
+        test_assure(repl_echo(repl, "ReplShape::None", "ReplShape::None"));
+        test_assure(repl_echo(repl, "ReplShape::Size(5)", "ReplShape::Size(5)"));
+        test_assure(repl_echo(repl, "ReplShape::At((1, 2))", "ReplShape::At((1, 2))"));
+
+        // The same value named by a variable, and read out of an array.
+        test_assure(repl_declares(repl, "let repl_shape = ReplShape::At((1, 2));"));
+        test_assure(repl_echo(repl, "repl_shape", "ReplShape::At((1, 2))"));
+        test_assure(repl_echo(repl, "[ReplShape::Size(1), ReplShape::None]",
+            "[ReplShape::Size(1), ReplShape::None]"));
+
+        do repl->close();
+    }
+
+    // True when evaluating source in the REPL echoes exactly expected.
+    func repl_echo(repl: dumpling::Repl, source: string, expected: string)=> bool
+    {
+        match (repl->eval(source))
+        {
+            Ok(text)?
+            {
+                if (text->is_none())
+                {
+                    std::println("REPL echoed nothing for: ", source);
+                    return false;
+                }
+                let echoed = text->unwrap();
+                if (echoed != expected)
+                {
+                    std::println("REPL echo of ", source, " is ", echoed, ", not ", expected, ".");
+                    return false;
+                }
+                return true;
+            }
+            CompileError(_)?
+                return repl_says("a compile error", source);
+            Incomplete?
+                return repl_says("incomplete input", source);
+            RuntimeError?
+                return repl_says("a runtime error", source);
+            OutOfMemory?
+                return repl_says("out of memory", source);
+        }
+    }
+
+    // True when evaluating source in the REPL goes through without echoing:
+    // the evaluation succeeds and prints nothing.
+    func repl_declares(repl: dumpling::Repl, source: string)=> bool
+    {
+        match (repl->eval(source))
+        {
+            Ok(text)?
+            {
+                if (text->is_value())
+                {
+                    std::println("REPL echoed ", text->unwrap(), " for: ", source);
+                    return false;
+                }
+                return true;
+            }
+            CompileError(_)?
+                return repl_says("a compile error", source);
+            Incomplete?
+                return repl_says("incomplete input", source);
+            RuntimeError?
+                return repl_says("a runtime error", source);
+            OutOfMemory?
+                return repl_says("out of memory", source);
+        }
+    }
+
+    func repl_says(what: string, source: string)=> bool
+    {
+        std::println("REPL evaluation of ", source, " ended with ", what, ".");
+        return false;
+    }
+
+    pub func main()
+    {
+        test_scalars();
+        test_tuples();
+        test_structs();
+        test_unions();
+    }
+}
+
+test_function("smoke_v116_repl.main", smoke_v116_repl::main);

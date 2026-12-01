@@ -1536,6 +1536,18 @@ namespace wo
                 woort_IRv2Native* const echo = echo_normal(c);
 
                 auto* const determined_type = t->get_determined_type().value();
+
+                // The value may arrive as a DYN box: the echoed expression is
+                // evaluated boxed, and an element read out of a VEC or a MAP is
+                // boxed too unless it is a primitive. The displays below index
+                // the value as the container its type names, and a box is no
+                // container for woort_IRv2_get(), so take it out of the box first.
+                if (value != nullptr && woort_IRv2_type_of(value) == WOORT_IRv2_TYPE_DYN)
+                {
+                    // A GC reference is its own box: this only checks the type.
+                    value = c->unbox(value, convert_lang_type_to_irv2(t));
+                }
+
                 switch (determined_type->m_base_type)
                 {
                 case lang_TypeInstance::DeterminedType::base_type::TUPLE:

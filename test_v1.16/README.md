@@ -36,8 +36,9 @@ cd test_v1.16
 | `smoke_v116_construct_a.wo` / `_b.wo` | 构造修饰符分离（1ee99df8 / a89146a6 / 3f0ccdf9）：`A type Name: B Base`、`A enum B Name`、`A union B Name`；默认仅声明文件可构造、`internal` 仅类型自身命名空间可构造、`pub` 全局可构造；enum/union item 级修饰符；泛型类型 + 命名空间块 |
 | `smoke_v116_negative.wo` | 负向/回归测试（dumpling 内存编译）：旧语法 `using X = ...`、`type X = ...`、`public` 等不再接受；同文件 local 重定义、local 与非 local 冲突；跨文件 local/pub 冲突与两文件同名 local 共存；构造权限矩阵；枚举/联合 item 权限；别名链逐跳访问检查（pub 别名可暴露 local 目标，类型模板重填只检查写出的别名）；值别名规则（RHS 只能是值名字、RHS 与使用处的模板实参按目标判定、递归别名拒绝、值别名不是类型名、使用点可先于声明且可依赖推导）；泛型实参个数在名字被消费处判定（类型与值一致，struct 类型实参过多、未知成员均报错而不崩溃）；部分显式泛型实参与推导（写出实参与实参不符时报类型不匹配，无法确定的参数照常报告）；REPL 失败求值回滚（ec2b3cdc） |
 | `smoke_v116_macro.wo` | 宏子系统冒烟（`#macro` 展开 + lexer token 类型与 `wo::lex_type` 的数值对齐） |
+| `smoke_v116_repl.wo` | REPL 回显聚合值（经 dumpling 的 REPL 取回回显文本并逐项比对）：标量回显不变；元组（嵌套、经变量、作为数组/向量/字典的元素）；结构体（成员按声明顺序、聚合成员、数组/字典元素、函数返回值）；联合体（无载荷/有载荷/聚合载荷、经变量、数组元素） |
 
-当前共 10 个用例、239 个断言。
+当前共 11 个用例、274 个断言。
 
 ## 历史问题（已修复）
 
@@ -46,4 +47,10 @@ cd test_v1.16
 该文件已于 2026-11-21 修复，`smoke_v116_macro.wo` 现在校验修复后的
 数值契约：`l_import=75`、`l_internal=76`、`l_is=77`、`l_local=80`、
 `l_pub=86`、`l_type=92`、`l_unknown_token=103`、`lex_type_COUNT=104`。
+
+2026-12-01 合并 master 的 IRv2 代码生成迁移后，REPL 回显元组或结构体会让
+Debug 版 WooRT 断言（`woort_IRv2_get` 不接受装箱后的 `dynamic` 容器，而回显
+从一个装箱值开始，从数组/字典读出的非基本类型元素同样是装箱的）。
+`generate_ir_displayer` 现在先按静态类型把值取出装箱再读取其成员，
+`smoke_v116_repl.wo` 覆盖这条路径。
 
