@@ -159,7 +159,7 @@ namespace wo
         if (tuple_member_offset.has_value())
         {
             // The variable is one field of the tuple.
-            value = c.get(ir_type, to_store, c.const_int(tuple_member_offset.value()));
+            value = c.index_struct(to_store, (uint32_t)tuple_member_offset.value(), ir_type);
         }
 
         if (instance->m_symbol->m_is_global
@@ -178,7 +178,7 @@ namespace wo
                 lang_ValueInstance::Storage(c.global_index(slot), use_pvalue));
 
             if (use_pvalue)
-                c.store(slot, c.mkpvalue(value));
+                c.store(slot, c.mk_pvalue(value));
             else
                 c.store(slot, c.convert(value, ir_type));
         }
@@ -228,10 +228,10 @@ namespace wo
             if (tuple_member_offset.has_value())
             {
                 // The nested tuple is one field of the outer one.
-                tuple_source = m_ircontext.c().get(
-                    WOORT_IRv2_TYPE_STRUCT,
+                tuple_source = m_ircontext.c().index_struct(
                     to_store,
-                    m_ircontext.c().const_int(tuple_member_offset.value()));
+                    (uint32_t)tuple_member_offset.value(),
+                    WOORT_IRv2_TYPE_STRUCT);
             }
             else
                 tuple_source = to_store;
@@ -759,8 +759,8 @@ namespace wo
 
             // The union value is a struct: field 0 is the label.
             const woort_IRv2Value* const matching_value = m_ircontext.take_eval_result();
-            const woort_IRv2Value* const matching_index = m_ircontext.c().get(
-                WOORT_IRv2_TYPE_INT, matching_value, m_ircontext.c().const_int(0));
+            const woort_IRv2Value* const matching_index = m_ircontext.c().index_struct(
+                matching_value, 0, WOORT_IRv2_TYPE_INT);
 
             for (auto& match_case : node->m_cases)
             {
@@ -872,7 +872,7 @@ namespace wo
         {
             if (node->m_IR_static_init_flag.has_value())
             {
-                m_ircontext.c().astore(
+                m_ircontext.c().a_store(
                     node->m_IR_static_init_flag.value(),
                     m_ircontext.c().const_int(2));
                 m_ircontext.c().bind(
@@ -1138,23 +1138,23 @@ namespace wo
                 ast::AstValueFunction* const function =
                     node->m_LANG_belong_function_may_null_if_outside.value();
 
-                const woort_IRv2Type return_type =
+                const optional<woort_IRv2Type> return_type =
                     convert_lang_type_to_irv2(function->m_LANG_determined_return_type.value());
 
                 /* OPTIONAL */ const woort_IRv2Value* value =
                     is_ret_void ? nullptr : node->m_IR_return_value_may_none_MUST_BE_CLEAR_FOR_REPL.value();
 
-                if (return_type == WOORT_IRv2_TYPE_VOID)
+                if (!return_type.has_value())
                     value = nullptr;
                 else
                 {
-                    value = c.convert(value, return_type);
+                    value = c.convert(value, return_type.value());
 
                     // An expression typed `nothing` need not carry a value of the
                     // function's type (a call that only panics hands out junk), and
                     // nothing reads what is returned on such a path.
-                    if (value == nullptr || woort_IRv2_type_of(value) != return_type)
-                        value = c.never_read_value(return_type);
+                    if (value == nullptr || woort_IRv2_type_of(value) != return_type.value())
+                        value = c.never_read_value(return_type.value());
                 }
 
                 c.ret(value);
@@ -1244,14 +1244,14 @@ namespace wo
             {
                 return c->native(
                     rslib_extern_symbols::g_builtin_repl_print_normal,
-                    WOORT_IRv2_TYPE_VOID, nullptr, nullptr);
+                    nullopt, nullptr, nullptr);
             }
 
             static woort_IRv2Native* echo_debug(IRCompiler* c)
             {
                 return c->native(
                     rslib_extern_symbols::g_builtin_repl_print_debug,
-                    WOORT_IRv2_TYPE_VOID, nullptr, nullptr);
+                    nullopt, nullptr, nullptr);
             }
 
             // Prints a literal (already-interned) string via echo.
@@ -1281,10 +1281,10 @@ namespace wo
                         emit_echo_str(c, echo, repl_printer, ", ");
                     }
 
-                    const woort_IRv2Value* const elem_value = c->get(
-                        convert_lang_type_to_irv2_slot(elem_type_instance),
+                    const woort_IRv2Value* const elem_value = c->index_struct(
                         tuple_value,
-                        c->const_int(idx));
+                        idx,
+                        convert_lang_type_to_irv2_slot(elem_type_instance));
 
                     generate_ir_displayer(c, repl_printer, elem_value, elem_type_instance);
                     ++idx;
@@ -1328,10 +1328,10 @@ namespace wo
                         c->const_string(*name),
                         c->const_string("= ") });
 
-                    const woort_IRv2Value* const member_value = c->get(
-                        convert_lang_type_to_irv2_slot(member->m_member_type),
+                    const woort_IRv2Value* const member_value = c->index_struct(
                         struct_value,
-                        c->const_int((woort_Int)member->m_offset));
+                        (uint32_t)member->m_offset,
+                        convert_lang_type_to_irv2_slot(member->m_member_type));
 
                     generate_ir_displayer(c, repl_printer, member_value, member->m_member_type);
                     first = false;
@@ -1350,7 +1350,7 @@ namespace wo
             {
                 // The union value is a struct: field 0 is the label, field 1 the item.
                 const woort_IRv2Value* const tag =
-                    c->get(WOORT_IRv2_TYPE_INT, union_value, c->const_int(0));
+                    c->index_struct(union_value, 0, WOORT_IRv2_TYPE_INT);
 
                 vector<pair<wo_pstring_t,
                     const lang_TypeInstance::DeterminedType::Union::UnionMember*>>
@@ -1385,10 +1385,10 @@ namespace wo
                     {
                         emit_echo_str(c, echo, repl_printer, "(");
 
-                        const woort_IRv2Value* const item_value = c->get(
-                            convert_lang_type_to_irv2_slot(member->m_item_type.value()),
+                        const woort_IRv2Value* const item_value = c->index_struct(
                             union_value,
-                            c->const_int(1));
+                            1,
+                            convert_lang_type_to_irv2_slot(member->m_item_type.value()));
 
                         generate_ir_displayer(c, repl_printer, item_value, member->m_item_type.value());
 
@@ -1443,8 +1443,10 @@ namespace wo
                 c->bind(comma_end);
 
                 // key = keys[i]
-                const woort_IRv2Value* const dict_key = c->get(
-                    convert_lang_type_to_irv2_slot(key_type), dict_keys, c->load_var(dict_i));
+                const woort_IRv2Value* const dict_key = c->index_vec(
+                    dict_keys,
+                    c->load_var(dict_i),
+                    convert_lang_type_to_irv2_slot(key_type));
 
                 // Display key
                 generate_ir_displayer(c, repl_printer, dict_key, key_type);
@@ -1452,8 +1454,8 @@ namespace wo
                 emit_echo_str(c, echo, repl_printer, ": ");
 
                 // val = dict[key]
-                const woort_IRv2Value* const dict_val = c->get(
-                    WOORT_IRv2_TYPE_DYN, dict_value, c->box(dict_key));
+                const woort_IRv2Value* const dict_val = c->index_map(
+                    dict_value, c->box(dict_key), WOORT_IRv2_TYPE_DYN);
 
                 // Display value
                 generate_ir_displayer(c, repl_printer, dict_val, value_type);
@@ -1492,10 +1494,10 @@ namespace wo
                 emit_echo_str(c, echo, repl_printer, ", ");
                 c->bind(comma_end);
 
-                const woort_IRv2Value* const element = c->get(
-                    convert_lang_type_to_irv2_slot(dt->m_external_type_description.m_array_or_vector->m_element_type),
+                const woort_IRv2Value* const element = c->index_vec(
                     vec_value,
-                    c->load_var(vec_i));
+                    c->load_var(vec_i),
+                    convert_lang_type_to_irv2_slot(dt->m_external_type_description.m_array_or_vector->m_element_type));
 
                 generate_ir_displayer(
                     c,
@@ -1541,11 +1543,11 @@ namespace wo
                 // evaluated boxed, and an element read out of a VEC or a MAP is
                 // boxed too unless it is a primitive. The displays below index
                 // the value as the container its type names, and a box is no
-                // container for woort_IRv2_get(), so take it out of the box first.
+                // container for woort_IRv2_index_*(), so take it out of the box first.
                 if (value != nullptr && woort_IRv2_type_of(value) == WOORT_IRv2_TYPE_DYN)
                 {
                     // A GC reference is its own box: this only checks the type.
-                    value = c->unbox(value, convert_lang_type_to_irv2(t));
+                    value = c->unbox(value, convert_lang_type_to_irv2_slot(t));
                 }
 
                 switch (determined_type->m_base_type)
@@ -1652,7 +1654,7 @@ namespace wo
                 captured_from_value->m_determined_type.value()));
         }
 
-        return lang.m_ircontext.c().mkclosure(ir_function, captures);
+        return lang.m_ircontext.c().mk_closure(ir_function, captures);
     }
 
     WO_PASS_PROCESSER(AstValueFunction)
@@ -1687,11 +1689,11 @@ namespace wo
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    std::vector<const woort_IRv2Value*> elements;
+                    vector<const woort_IRv2Value*> elements;
                     take_eval_values(m_ircontext, node->m_elements.size(), elements);
 
                     result.deliver(m_ircontext,
-                        m_ircontext.c().mkstruct(elements),
+                        m_ircontext.c().mk_struct(elements),
                         node->m_LANG_determined_type.value());
                 });
         }
@@ -1721,11 +1723,11 @@ namespace wo
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
                     // Keys and values, one after the other: the lowering boxes them.
-                    std::vector<const woort_IRv2Value*> items;
+                    vector<const woort_IRv2Value*> items;
                     take_eval_values(m_ircontext, node->m_elements.size() * 2, items);
 
                     result.deliver(m_ircontext,
-                        m_ircontext.c().mkmap(items),
+                        m_ircontext.c().mk_map(items),
                         node->m_LANG_determined_type.value());
                 });
         }
@@ -1750,11 +1752,11 @@ namespace wo
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
                     // The lowering boxes the elements.
-                    std::vector<const woort_IRv2Value*> elements;
+                    vector<const woort_IRv2Value*> elements;
                     take_eval_values(m_ircontext, node->m_elements.size(), elements);
 
                     result.deliver(m_ircontext,
-                        m_ircontext.c().mkvec(elements),
+                        m_ircontext.c().mk_vec(elements),
                         node->m_LANG_determined_type.value());
                 });
         }
@@ -1905,9 +1907,9 @@ namespace wo
 
                         for (const woort_IRv2Value* const value : argument_values[i])
                         {
-                            if (is_unpack)
+                            if (is_unpack && c.is_spread(value))
                             {
-                                // The unpack decided how each of its values is passed.
+                                // The spread decided how each of its values is passed.
                                 args.push_back(value);
                             }
                             else if (position < named_param_count)
@@ -1927,7 +1929,7 @@ namespace wo
                         }
                     }
 
-                    const woort_IRv2Type result_type =
+                    const optional<woort_IRv2Type> result_type =
                         convert_lang_type_to_irv2(node->m_LANG_determined_type.value());
 
                     const woort_IRv2Value* const returned =
@@ -1936,7 +1938,7 @@ namespace wo
                         : c.call_value(callee, result_type, args);
 
                     // A call without result has nothing to hand over.
-                    return result_type == WOORT_IRv2_TYPE_VOID ? nullptr : returned;
+                    return result_type.has_value() ? returned : nullptr;
                 };
 
                 if (m_ircontext.is_eval_result_just_ignored())
@@ -2051,7 +2053,7 @@ namespace wo
                     {
                         const woort_IRv2Value* const value_to_check = m_ircontext.take_eval_result();
                         const woort_IRv2Type target_type = convert_lang_type_to_irv2(
-                            node->m_check_type->m_LANG_determined_type.value());
+                            node->m_check_type->m_LANG_determined_type.value()).value();
 
                         if (result.m_boxed)
                         {
@@ -2097,7 +2099,7 @@ namespace wo
                     result.deliver(m_ircontext,
                         m_ircontext.c().check(
                             value_to_check,
-                            convert_lang_type_to_irv2(node->m_check_type->m_LANG_determined_type.value())),
+                            convert_lang_type_to_irv2(node->m_check_type->m_LANG_determined_type.value()).value()),
                         node->m_LANG_determined_type.value());
                 });
         }
@@ -2134,45 +2136,40 @@ namespace wo
                     node->m_IR_need_eval = true;
                     m_ircontext.eval_and_ignore();
                 }
+                else if (src_determined_type_instance->m_base_type
+                    == lang_TypeInstance::DeterminedType::NOTHING)
+                {
+                    if (target_determined_type_instance->m_base_type
+                        == lang_TypeInstance::DeterminedType::DYNAMIC)
+                    {
+                        node->m_IR_need_eval = false;
+                        m_ircontext.eval_for_upper_box();
+                    }
+                    else
+                    {
+                        node->m_IR_need_eval = true;
+                        m_ircontext.do_eval_if_not_ignore(
+                            &BytecodeGenerateContext::begin_eval_readonly);
+                    }
+                }
                 else if (
-                    (target_determined_type_instance->m_base_type
+                    target_determined_type_instance->m_base_type
                         != src_determined_type_instance->m_base_type
-                        && (
-                            /* INT & HANDLE IS SAME TYPE IN WOORT. */
-                            (target_determined_type_instance->m_base_type != lang_TypeInstance::DeterminedType::INTEGER
-                                && target_determined_type_instance->m_base_type != lang_TypeInstance::DeterminedType::HANDLE)
-                            || (src_determined_type_instance->m_base_type != lang_TypeInstance::DeterminedType::INTEGER
-                                && src_determined_type_instance->m_base_type != lang_TypeInstance::DeterminedType::HANDLE))
-                        && src_determined_type_instance->m_base_type
-                        != lang_TypeInstance::DeterminedType::NOTHING))
+                    && (
+                        /* INT & HANDLE share the INT representation in WooRT. */
+                        (target_determined_type_instance->m_base_type != lang_TypeInstance::DeterminedType::INTEGER
+                            && target_determined_type_instance->m_base_type != lang_TypeInstance::DeterminedType::HANDLE)
+                        || (src_determined_type_instance->m_base_type != lang_TypeInstance::DeterminedType::INTEGER
+                            && src_determined_type_instance->m_base_type != lang_TypeInstance::DeterminedType::HANDLE)))
                 {
                     if (target_determined_type_instance->m_base_type
                         != lang_TypeInstance::DeterminedType::DYNAMIC)
                     {
-                        // Woolang 1.15: This is special handling for type exemptions; although these types are
-                        // different at the language level, they are identical at the WooRT underlying layer,
-                        // so no conversion is needed.
-                        if (
-                            // INT <- HANDLE/BOOL
-                            (target_determined_type_instance->m_base_type == lang_TypeInstance::DeterminedType::INTEGER
-                                && (src_determined_type_instance->m_base_type == lang_TypeInstance::DeterminedType::HANDLE
-                                    || src_determined_type_instance->m_base_type == lang_TypeInstance::DeterminedType::BOOLEAN))
-                            // HANDLE <- INT/BOOL
-                            || (target_determined_type_instance->m_base_type == lang_TypeInstance::DeterminedType::HANDLE
-                                && (src_determined_type_instance->m_base_type == lang_TypeInstance::DeterminedType::INTEGER
-                                    || src_determined_type_instance->m_base_type == lang_TypeInstance::DeterminedType::BOOLEAN)))
-                        {
-                            // No need runtime operation
-                            goto _label_no_cast;
-                        }
-                        else
-                        {
-                            // Need runtime check.
-                            node->m_IR_need_eval = true;
+                        // Need runtime cast (or free BOOL -> INT conversion in IRv2).
+                        node->m_IR_need_eval = true;
 
-                            m_ircontext.do_eval_if_not_ignore(
-                                &BytecodeGenerateContext::begin_eval_readonly);
-                        }
+                        m_ircontext.do_eval_if_not_ignore(
+                            &BytecodeGenerateContext::begin_eval_readonly);
                     }
                     else
                     {
@@ -2185,7 +2182,6 @@ namespace wo
                 else
                 {
                     // No cast
-                _label_no_cast:
                     node->m_IR_need_eval = false;
 
                     m_ircontext.eval_for_upper();
@@ -2221,8 +2217,10 @@ namespace wo
                             // it is impossible for this situation to occur here.
                             wo_assert(target_determined_type_instance->m_base_type != lang_TypeInstance::DeterminedType::DYNAMIC);
 
-                            // VOID expr needed, skip and give junk value.
-                            if (target_determined_type_instance->m_base_type == lang_TypeInstance::DeterminedType::VOID)
+                            // VOID or NOTHING expr needed, skip and give junk value.
+                            const optional<woort_IRv2Type> target_ir_type =
+                                convert_lang_type_to_irv2(target_type_instance);
+                            if (!target_ir_type.has_value())
                             {
                                 // VOID VALUE IS PURE JUNK VALUE.
                                 result.deliver(m_ircontext, nullptr, node->m_LANG_determined_type.value());
@@ -2231,10 +2229,16 @@ namespace wo
 
                             // Need runtime cast.
                             const woort_IRv2Value* const value_to_cast = m_ircontext.take_eval_result();
+                            const woort_IRv2Value* const cast_result =
+                                (node->m_cast_value->m_LANG_determined_type.value()
+                                    ->get_determined_type().value()->m_base_type
+                                    == lang_TypeInstance::DeterminedType::NOTHING)
+                                ? (woort_IRv2_type_of(value_to_cast) == WOORT_IRv2_TYPE_NIL
+                                    ? m_ircontext.c().never_read_value(target_ir_type.value())
+                                    : value_to_cast)
+                                : m_ircontext.c().cast(value_to_cast, target_ir_type.value());
 
-                            result.deliver(m_ircontext,
-                                m_ircontext.c().cast(value_to_cast, convert_lang_type_to_irv2(target_type_instance)),
-                                target_type_instance);
+                            result.deliver(m_ircontext, cast_result, target_type_instance);
                         });
                 }
                 else
@@ -2302,11 +2306,23 @@ namespace wo
                         // The fields are elements of the tuple literal being built.
                         wo_assert(unpacking_type->m_base_type == lang_TypeInstance::DeterminedType::TUPLE);
 
-                        std::vector<woort_IRv2Type> field_types;
-                        for (auto* elem_type : unpacking_type->m_external_type_description.m_tuple->m_element_types)
-                            field_types.push_back(convert_lang_type_to_irv2_slot(elem_type));
+                        const auto& elem_types =
+                            unpacking_type->m_external_type_description.m_tuple->m_element_types;
 
-                        values.push_back(c.spread_struct(unpacked, field_types));
+                        if (elem_types.size() <= UINT8_MAX)
+                        {
+                            vector<woort_IRv2SpreadFieldMode> field_modes(
+                                elem_types.size(), WOORT_IRv2_SPREAD_FIELD_COPY);
+                            values.push_back(c.spread_struct(unpacked, field_modes));
+                        }
+                        else
+                        {
+                            for (uint32_t i = 0; i < (uint32_t)elem_types.size(); ++i)
+                            {
+                                values.push_back(c.index_struct(
+                                    unpacked, i, convert_lang_type_to_irv2_slot(elem_types[i])));
+                            }
+                        }
                     }
                     else
                     {
@@ -2327,10 +2343,8 @@ namespace wo
                                 {
                                     lang_TypeInstance* const field_type = tuple_info->m_element_types[i];
 
-                                    const woort_IRv2Value* field = c.get(
-                                        convert_lang_type_to_irv2_slot(field_type),
-                                        unpacked,
-                                        c.const_int(i));
+                                    const woort_IRv2Value* field = c.index_struct(
+                                        unpacked, i, convert_lang_type_to_irv2_slot(field_type));
 
                                     if (i >= required_count)
                                         field = c.box(field);
@@ -2338,16 +2352,23 @@ namespace wo
                                     values.push_back(field);
                                 }
                             }
-                            else
+                            else if (tuple_elem_count <= UINT8_MAX)
                             {
                                 // The whole tuple: what follows it is the rest of the arguments.
-                                std::vector<woort_IRv2Type> field_types;
-                                for (auto* field_type : tuple_info->m_element_types)
-                                {
-                                    field_types.push_back(convert_lang_type_to_irv2_slot(field_type));
-                                }
+                                vector<woort_IRv2SpreadFieldMode> field_modes(
+                                    tuple_elem_count, WOORT_IRv2_SPREAD_FIELD_COPY);
 
-                                values.push_back(c.spread_struct(unpacked, field_types));
+                                values.push_back(c.spread_struct(unpacked, field_modes));
+                            }
+                            else
+                            {
+                                for (uint32_t i = 0; i < tuple_elem_count; ++i)
+                                {
+                                    values.push_back(c.index_struct(
+                                        unpacked,
+                                        i,
+                                        convert_lang_type_to_irv2_slot(tuple_info->m_element_types[i])));
+                                }
                             }
                         }
                         else
@@ -2368,7 +2389,8 @@ namespace wo
                             if (unpack_requirement.m_unpack_all)
                             {
                                 // All the elements: the rest is only known at run time.
-                                values.push_back(c.spread_rest(unpacked, required_count));
+                                values.push_back(c.spread_rest(
+                                    unpacked, required_count, !element_needs_unboxing));
                             }
                             else if (required_count != 0)
                             {
@@ -2509,10 +2531,22 @@ namespace wo
                     [&](BytecodeGenerateContext::EvalResult& result)
                     {
                         // The left operand was evaluated first: it is the further one down.
-                        const woort_IRv2Value* const right_value = m_ircontext.take_eval_result();
-                        const woort_IRv2Value* const left_value = m_ircontext.take_eval_result();
+                        const woort_IRv2Value* right_value = m_ircontext.take_eval_result();
+                        const woort_IRv2Value* left_value = m_ircontext.take_eval_result();
 
                         IRCompiler& c = m_ircontext.c();
+
+                        if (woort_IRv2_type_of(left_value) == WOORT_IRv2_TYPE_NIL
+                            && woort_IRv2_type_of(right_value) == WOORT_IRv2_TYPE_NIL)
+                        {
+                            const woort_IRv2Type fallback_type =
+                                node->m_operator > AstValueBinaryOperator::LOGICAL_OR
+                                    ? WOORT_IRv2_TYPE_INT
+                                    : convert_lang_type_to_irv2(node->m_LANG_determined_type.value())
+                                        .value_or(WOORT_IRv2_TYPE_INT);
+                            left_value = c.never_read_value(fallback_type);
+                            right_value = c.never_read_value(fallback_type);
+                        }
 
                         const woort_IRv2Value* value = nullptr;
                         switch (node->m_operator)
@@ -2575,15 +2609,23 @@ namespace wo
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
-                    const woort_IRv2Value* const operand = m_ircontext.take_eval_result();
+                    const woort_IRv2Value* operand = m_ircontext.take_eval_result();
 
                     const woort_IRv2Value* value = nullptr;
                     switch (node->m_operator)
                     {
                     case AstValueUnaryOperator::NEGATIVE:
+                        if (woort_IRv2_type_of(operand) == WOORT_IRv2_TYPE_NIL)
+                        {
+                            operand = m_ircontext.c().never_read_value(
+                                convert_lang_type_to_irv2(node->m_LANG_determined_type.value())
+                                    .value_or(WOORT_IRv2_TYPE_INT));
+                        }
                         value = m_ircontext.c().neg(operand);
                         break;
                     case AstValueUnaryOperator::LOGICAL_NOT:
+                        if (woort_IRv2_type_of(operand) == WOORT_IRv2_TYPE_NIL)
+                            operand = m_ircontext.c().never_read_value(WOORT_IRv2_TYPE_BOOL);
                         value = m_ircontext.c().not_(operand);
                         break;
                     default:
@@ -2813,22 +2855,46 @@ namespace wo
                         IRCompiler& c = m_ircontext.c();
 
                         // The container was evaluated first, so the index is on top.
-                        const woort_IRv2Value* index_value;
-                        if (node->m_LANG_fast_index_for_struct.has_value())
-                        {
-                            // A member: the field offset is known.
-                            index_value = c.const_int((woort_Int)node->m_LANG_fast_index_for_struct.value());
-                        }
-                        else
+                        const woort_IRv2Value* index_value = nullptr;
+                        if (!node->m_LANG_fast_index_for_struct.has_value())
                             index_value = m_ircontext.take_eval_result();
 
                         const woort_IRv2Value* const container_value = m_ircontext.take_eval_result();
+                        const woort_IRv2Type value_type =
+                            convert_lang_type_to_irv2_slot(node->m_LANG_determined_type.value());
+
+                        const auto container_base =
+                            node->m_container->m_LANG_determined_type.value()
+                                ->get_determined_type().value()->m_base_type;
+
+                        const woort_IRv2Value* indexed_value = nullptr;
+                        switch (container_base)
+                        {
+                        case lang_TypeInstance::DeterminedType::ARRAY:
+                        case lang_TypeInstance::DeterminedType::VECTOR:
+                            indexed_value = c.index_vec(container_value, index_value, value_type);
+                            break;
+                        case lang_TypeInstance::DeterminedType::DICTIONARY:
+                        case lang_TypeInstance::DeterminedType::MAPPING:
+                            indexed_value = c.index_map(container_value, index_value, value_type);
+                            break;
+                        case lang_TypeInstance::DeterminedType::STRING:
+                            indexed_value = c.index_string(container_value, index_value);
+                            break;
+                        case lang_TypeInstance::DeterminedType::TUPLE:
+                        case lang_TypeInstance::DeterminedType::STRUCT:
+                            indexed_value = c.index_struct(
+                                container_value,
+                                (uint32_t)node->m_LANG_fast_index_for_struct.value(),
+                                value_type);
+                            break;
+                        default:
+                            wo_error("Unknown container type.");
+                            break;
+                        }
 
                         result.deliver(m_ircontext,
-                            c.get(
-                                convert_lang_type_to_irv2_slot(node->m_LANG_determined_type.value()),
-                                container_value,
-                                index_value),
+                            indexed_value,
                             node->m_LANG_determined_type.value());
                     }
                 );
@@ -2881,7 +2947,7 @@ namespace wo
                     // The values arrive in the order they were evaluated, which is the
                     // order of the members.
                     result.deliver(m_ircontext,
-                        m_ircontext.c().mkstruct(values),
+                        m_ircontext.c().mk_struct(values),
                         node->m_LANG_determined_type.value());
                 }
             );
@@ -2921,7 +2987,7 @@ namespace wo
                     }
 
                     result.deliver(m_ircontext,
-                        m_ircontext.c().mkunion(mkunion_value, (uint32_t)node->m_index),
+                        m_ircontext.c().mk_union(mkunion_value, (uint32_t)node->m_index),
                         node->m_LANG_determined_type.value());
                 }
             );
@@ -2935,7 +3001,7 @@ namespace wo
             [&](BytecodeGenerateContext::EvalResult& result)
             {
                 // Everything beyond the declared parameters, as a vector.
-                result.deliver(m_ircontext, m_ircontext.c().packargs(), node->m_LANG_determined_type.value());
+                result.deliver(m_ircontext, m_ircontext.c().pack_args(), node->m_LANG_determined_type.value());
             }
         );
         return OKAY;
@@ -3190,13 +3256,6 @@ namespace wo
                                 pattern_index->m_index->m_index)->m_opnum;
                     }
 
-                    // A member is addressed by its field offset, which needs no expression.
-                    if (pattern_index->m_index->m_LANG_fast_index_for_struct.has_value())
-                    {
-                        index_value = c.const_int(
-                            (woort_Int)pattern_index->m_index->m_LANG_fast_index_for_struct.value());
-                    }
-
                     if (node->m_assign_type != AstValueAssign::ASSIGN)
                     {
                         if (node->m_LANG_overload_call.has_value())
@@ -3220,22 +3279,25 @@ namespace wo
                     case lang_TypeInstance::DeterminedType::VECTOR:
                         // NOTE: index_value must be valid, check m_LANG_fast_index_for_struct to make sure it.
                         //  if m_LANG_fast_index_for_struct should be nullopt here.
-                        c.set(container_value, index_value, eval_result_for_upper);
+                        c.set_vec(container_value, index_value, eval_result_for_upper);
                         break;
 
                     case lang_TypeInstance::DeterminedType::DICTIONARY:
                         // The key has to exist.
-                        c.set(container_value, index_value, eval_result_for_upper);
+                        c.set_map(container_value, index_value, eval_result_for_upper);
                         break;
 
                     case lang_TypeInstance::DeterminedType::MAPPING:
                         // A missing key is inserted.
-                        c.set_or_insert(container_value, index_value, eval_result_for_upper);
+                        c.set_or_insert_map(container_value, index_value, eval_result_for_upper);
                         break;
 
                     case lang_TypeInstance::DeterminedType::STRUCT:
                     case lang_TypeInstance::DeterminedType::TUPLE:
-                        c.set(container_value, index_value, eval_result_for_upper);
+                        c.set_struct(
+                            container_value,
+                            (uint32_t)pattern_index->m_index->m_LANG_fast_index_for_struct.value(),
+                            eval_result_for_upper);
                         break;
 
                     default:

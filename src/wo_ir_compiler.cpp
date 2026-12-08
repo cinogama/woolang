@@ -12,21 +12,12 @@ namespace wo
 #ifndef WO_DISABLE_COMPILER
     namespace
     {
-        // INT, HANDLE, BOOL and NIL occupy the same stack slot: converting among
-        // them is a change of type only.
-        bool _is_integer_family(woort_IRv2Type type)
-        {
-            return type == WOORT_IRv2_TYPE_INT
-                || type == WOORT_IRv2_TYPE_HANDLE
-                || type == WOORT_IRv2_TYPE_BOOL
-                || type == WOORT_IRv2_TYPE_NIL;
-        }
-
         /*
-            Two operands of the integer family with different types (int with
-            handle, bool with int) are both presented as INT.
+            When one side of an arithmetic or comparison operation comes from a
+            `nothing` expression (delivered as NIL), give it the peer's type as a
+            never-read placeholder.
         */
-        void _as_same_integer(
+        void _promote_never_read_pair(
             IRCompiler& c,
             const woort_IRv2Value*& a,
             const woort_IRv2Value*& b)
@@ -34,13 +25,13 @@ namespace wo
             const woort_IRv2Type ta = woort_IRv2_type_of(a);
             const woort_IRv2Type tb = woort_IRv2_type_of(b);
 
-            if (ta == tb || !_is_integer_family(ta) || !_is_integer_family(tb))
+            if (ta == tb)
                 return;
 
-            if (ta != WOORT_IRv2_TYPE_INT)
-                a = c.cast(a, WOORT_IRv2_TYPE_INT);
-            if (tb != WOORT_IRv2_TYPE_INT)
-                b = c.cast(b, WOORT_IRv2_TYPE_INT);
+            if (ta == WOORT_IRv2_TYPE_NIL)
+                a = c.never_read_value(tb);
+            else if (tb == WOORT_IRv2_TYPE_NIL)
+                b = c.never_read_value(ta);
         }
     }
 
@@ -64,16 +55,13 @@ namespace wo
         m_current_functions_stack.clear();
         m_entry_blocks.clear();
         m_return_types.clear();
+        m_native_returns_value.clear();
         m_script_functions.clear();
         m_globals.clear();
         m_global_types.clear();
         m_variable_types.clear();
-        m_raw_slots.clear();
         m_constants.clear();
         m_spreads.clear();
-        m_native_slots.clear();
-        m_extern_closure_slots.clear();
-        m_prior_function_slots.clear();
 
         woort_IRv2_close(m_compiler);
         m_compiler = nullptr;
@@ -168,6 +156,13 @@ namespace wo
         bool jump_if_true,
         IRLabel* target)
     {
+        if (cond != nullptr && woort_IRv2_type_of(cond) != WOORT_IRv2_TYPE_BOOL)
+        {
+            cond = convert(cond, WOORT_IRv2_TYPE_BOOL);
+            if (is_abondoned())
+                return;
+        }
+
         IRFunction& current = m_current_functions_stack.back();
 
         // After a return or a break the block ended: the jump is unreachable and
@@ -199,41 +194,6 @@ namespace wo
         _resolve(target);
     }
 
-    const woort_IRv2Value* IRCompiler::_const_raw(woort_IRConstantIndex index, woort_IRv2Type type)
-    {
-        const woort_IRv2Value* const result = woort_IRv2_const_raw(m_compiler, index, type);
-        if (result == nullptr)
-            abondon();
-        return result;
-    }
-
-    bool IRCompiler::_add_raw_slot(
-        RawSlot::Kind kind,
-        woort_NativeFunction function,
-        const char* library_name,
-        const char* symbol_name,
-        const woort_Bytecode* address,
-        woort_IRConstantIndex& out_index)
-    {
-        const woort_IRConstantIndex index = woort_IRv2_add_constant(m_compiler);
-        if (index == WOORT_IRV2_INVALID_INDEX)
-        {
-            abondon();
-            return false;
-        }
-
-        RawSlot& slot = m_raw_slots.emplace_back();
-        slot.m_kind = kind;
-        slot.m_index = index;
-        slot.m_native = function;
-        slot.m_library_name = library_name == nullptr ? std::string() : library_name;
-        slot.m_symbol_name = symbol_name == nullptr ? std::string() : symbol_name;
-        slot.m_address = address;
-
-        out_index = index;
-        return true;
-    }
-
     bool IRCompiler::_collect(
         std::vector<const woort_IRv2Value*>& out,
         const std::vector<const woort_IRv2Value*>& values)
@@ -245,14 +205,6 @@ namespace wo
             if (value == nullptr)
                 continue;
 
-            // A spread has no type of its own; anything else without one is nothing usable.
-            if (woort_IRv2_type_of(value) == WOORT_IRv2_TYPE_VOID
-                && m_spreads.find(value) == m_spreads.end())
-            {
-                abondon();
-                return false;
-            }
-
             out.push_back(value);
         }
         return true;
@@ -260,45 +212,14 @@ namespace wo
 
     const woort_IRv2Value* IRCompiler::never_read_value(woort_IRv2Type type)
     {
-        switch (type)
-        {
-        case WOORT_IRv2_TYPE_VOID:
+        if (is_abondoned())
             return nullptr;
 
-        case WOORT_IRv2_TYPE_REAL:
-            return const_real(0);
-
-        default:
-            break;
-        }
-
-        // Nil is the zero word of the integer family, and a GC reference of any
-        // kind is its own box: nil as DYN casts to the type at run time.
-        const woort_IRv2Value* const nil = const_nil();
-        if (nil == nullptr)
-            return nullptr;
-
-        if (woort_IRv2_type_of(nil) == type)
-            return nil;
-
-        switch (type)
-        {
-        case WOORT_IRv2_TYPE_INT:
-        case WOORT_IRv2_TYPE_HANDLE:
-        case WOORT_IRv2_TYPE_BOOL:
-        case WOORT_IRv2_TYPE_STRING:
-        case WOORT_IRv2_TYPE_DYN:
-            return cast(nil, type);
-
-        default:
-        {
-            const woort_IRv2Value* const boxed = cast(nil, WOORT_IRv2_TYPE_DYN);
-            if (boxed == nullptr)
-                return nullptr;
-
-            return cast(boxed, type);
-        }
-        }
+        const woort_IRv2Value* const result =
+            woort_IRv2_never_read_value(m_current_functions_stack.back().m_function, type);
+        if (result == nullptr)
+            abondon();
+        return result;
     }
 
     /////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -308,7 +229,7 @@ namespace wo
         const std::vector<woort_IRv2Type>& param_types,
         bool variadic,
         const std::vector<woort_IRv2Type>& captured_types,
-        woort_IRv2Type return_type)
+        std::optional<woort_IRv2Type> return_type)
     {
         if (is_abondoned())
             return nullptr;
@@ -322,7 +243,7 @@ namespace wo
             variadic,
             captured_types.empty() ? nullptr : captured_types.data(),
             (uint32_t)captured_types.size(),
-            return_type,
+            return_type.has_value() ? &return_type.value() : nullptr,
             &entry_block);
 
         if (result == nullptr || entry_block == nullptr)
@@ -430,52 +351,14 @@ namespace wo
             }
         }
 
-        // Writing the constant pool requires the GC scope.
-        const bool locked = woort_GC_sync_marking_lock();
-
-        bool ok = true;
-        for (const RawSlot& slot : m_raw_slots)
-        {
-            const char* const library_name =
-                slot.m_library_name.empty() ? nullptr : slot.m_library_name.c_str();
-            const char* const symbol_name =
-                slot.m_symbol_name.empty() ? nullptr : slot.m_symbol_name.c_str();
-
-            switch (slot.m_kind)
-            {
-            case RawSlot::Kind::NATIVE:
-                ok = woort_CodeEnv_set_const_extern_function(
-                    cenv, slot.m_index, slot.m_native, library_name, symbol_name);
-                break;
-
-            case RawSlot::Kind::EXTERN_CLOSURE:
-                ok = woort_CodeEnv_set_const_extern_closure(
-                    cenv, slot.m_index, slot.m_native, library_name, symbol_name);
-                break;
-
-            case RawSlot::Kind::PRIOR_FUNCTION:
-                woort_CodeEnv_set_const_script_closure(
-                    cenv, slot.m_index, slot.m_address);
-                break;
-            }
-
-            if (!ok)
-                break;
-        }
-
-        if (locked)
-            woort_GC_sync_marking_unlock();
-
         // Bind loaded extern libraries to the lifetime of the CodeEnv.
-        if (ok)
+        bool ok = true;
+        for (woort_Dylib* lib : m_loaded_extern_libs)
         {
-            for (woort_Dylib* lib : m_loaded_extern_libs)
+            if (!woort_CodeEnv_add_extern_lib(cenv, lib))
             {
-                if (!woort_CodeEnv_add_extern_lib(cenv, lib))
-                {
-                    ok = false;
-                    break;
-                }
+                ok = false;
+                break;
             }
         }
 
@@ -505,25 +388,22 @@ namespace wo
             return value;
 
         const woort_IRv2Type from = woort_IRv2_type_of(value);
+        if (from == type)
+            return value;
 
-        // Nothing typed the expression this value comes from: what it delivered is a
-        // nil, which takes the type required of it here.
-        if (from == WOORT_IRv2_TYPE_NIL && type != WOORT_IRv2_TYPE_NIL)
-            return never_read_value(type);
-
-        // INT to HANDLE and back, and BOOL or NIL as INT or HANDLE, cost nothing.
-        if ((type == WOORT_IRv2_TYPE_INT || type == WOORT_IRv2_TYPE_HANDLE)
-            && from != type
-            && _is_integer_family(from))
+        // A real `nil` converts to DYN by boxing; NIL from a `nothing`
+        // expression takes an unread value of the required type.
+        if (from == WOORT_IRv2_TYPE_NIL)
         {
-            const woort_IRv2Value* const converted = cast(value, type);
+            if (type == WOORT_IRv2_TYPE_DYN)
+                return box(value);
 
-            // The conversion is an alias: a constant stays one.
-            if (converted != nullptr && m_constants.find(value) != m_constants.end())
-                m_constants.insert(converted);
-
-            return converted;
+            return never_read_value(type);
         }
+
+        // BOOL -> INT costs nothing in IRv2.
+        if (type == WOORT_IRv2_TYPE_INT && from == WOORT_IRv2_TYPE_BOOL)
+            return cast(value, WOORT_IRv2_TYPE_INT);
 
         return value;
     }
@@ -538,12 +418,8 @@ namespace wo
         if (from == WOORT_IRv2_TYPE_DYN)
             return value;
 
-        // A constant of a type that needs an encoding is boxed as a constant.
-        if (_is_integer_family(from) || from == WOORT_IRv2_TYPE_REAL)
-        {
-            if (m_constants.find(value) != m_constants.end())
-                return const_box(value);
-        }
+        if (m_constants.find(value) != m_constants.end())
+            return const_box(value);
 
         return cast(value, WOORT_IRv2_TYPE_DYN);
     }
@@ -564,7 +440,6 @@ namespace wo
     }
 
     WO_IR_CONST(const_int, woort_Int, woort_IRv2_const_int(m_compiler, value))
-    WO_IR_CONST(const_handle, woort_Handle, woort_IRv2_const_handle(m_compiler, value))
     WO_IR_CONST(const_real, woort_Real, woort_IRv2_const_real(m_compiler, value))
     WO_IR_CONST(const_bool, bool, woort_IRv2_const_bool(m_compiler, value))
 
@@ -592,6 +467,8 @@ namespace wo
             m_compiler, utf8.data(), utf8.size());
         if (result == nullptr)
             abondon();
+        else
+            m_constants.insert(result);
         return result;
     }
 
@@ -622,7 +499,7 @@ namespace wo
         case ast::ConstantValue::Type::INTEGER:
             return const_int(constant.value_integer());
         case ast::ConstantValue::Type::HANDLE:
-            return const_handle(constant.value_handle());
+            return const_int((woort_Int)constant.value_handle());
         case ast::ConstantValue::Type::REAL:
             return const_real(constant.value_real());
         case ast::ConstantValue::Type::PSTRING:
@@ -658,32 +535,23 @@ namespace wo
 
     woort_IRv2Native* IRCompiler::native(
         woort_NativeFunction function,
-        woort_IRv2Type return_type,
+        std::optional<woort_IRv2Type> return_type,
         const char* library_name,
         const char* symbol_name)
     {
         if (is_abondoned())
             return nullptr;
 
-        woort_IRConstantIndex index;
-        const auto found = m_native_slots.find(function);
-        if (found != m_native_slots.end())
-        {
-            index = found->second;
-        }
-        else if (!_add_raw_slot(
-            RawSlot::Kind::NATIVE, function, library_name, symbol_name, nullptr, index))
-        {
-            return nullptr;
-        }
-        else
-        {
-            m_native_slots.emplace(function, index);
-        }
-
-        woort_IRv2Native* const result = woort_IRv2_native(m_compiler, index, return_type);
+        woort_IRv2Native* const result = woort_IRv2_native(
+            m_compiler,
+            function,
+            return_type.has_value() ? &return_type.value() : nullptr,
+            library_name,
+            symbol_name);
         if (result == nullptr)
             abondon();
+        else
+            m_native_returns_value.emplace(result, return_type.has_value());
         return result;
     }
 
@@ -695,23 +563,13 @@ namespace wo
         if (is_abondoned())
             return nullptr;
 
-        woort_IRConstantIndex index;
-        const auto found = m_extern_closure_slots.find(function);
-        if (found != m_extern_closure_slots.end())
-        {
-            index = found->second;
-        }
-        else if (!_add_raw_slot(
-            RawSlot::Kind::EXTERN_CLOSURE, function, library_name, symbol_name, nullptr, index))
-        {
-            return nullptr;
-        }
+        const woort_IRv2Value* const result = woort_IRv2_const_extern_closure(
+            m_compiler, function, library_name, symbol_name);
+        if (result == nullptr)
+            abondon();
         else
-        {
-            m_extern_closure_slots.emplace(function, index);
-        }
-
-        return _const_raw(index, WOORT_IRv2_TYPE_CLOSURE);
+            m_constants.insert(result);
+        return result;
     }
 
     const woort_IRv2Value* IRCompiler::prior_function(const woort_Bytecode* address)
@@ -719,23 +577,12 @@ namespace wo
         if (is_abondoned())
             return nullptr;
 
-        woort_IRConstantIndex index;
-        const auto found = m_prior_function_slots.find(address);
-        if (found != m_prior_function_slots.end())
-        {
-            index = found->second;
-        }
-        else if (!_add_raw_slot(
-            RawSlot::Kind::PRIOR_FUNCTION, nullptr, nullptr, nullptr, address, index))
-        {
-            return nullptr;
-        }
+        const woort_IRv2Value* const result = woort_IRv2_const_closure_at(m_compiler, address);
+        if (result == nullptr)
+            abondon();
         else
-        {
-            m_prior_function_slots.emplace(address, index);
-        }
-
-        return _const_raw(index, WOORT_IRv2_TYPE_CLOSURE);
+            m_constants.insert(result);
+        return result;
     }
 
     /////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -866,34 +713,34 @@ namespace wo
         return true;
     }
 
-    const woort_IRv2Value* IRCompiler::mkpvalue(const woort_IRv2Value* src)
+    const woort_IRv2Value* IRCompiler::mk_pvalue(const woort_IRv2Value* src)
     {
         if (is_abondoned())
             return nullptr;
 
-        const woort_IRv2Value* const result = woort_IRv2_mkpvalue(_live_block(), src);
+        const woort_IRv2Value* const result = woort_IRv2_mk_pvalue(_live_block(), src);
         if (result == nullptr)
             abondon();
         return result;
     }
 
-    const woort_IRv2Value* IRCompiler::loadpvalue(const woort_IRv2Value* ptr, woort_IRv2Type type)
+    const woort_IRv2Value* IRCompiler::load_pvalue(const woort_IRv2Value* ptr, woort_IRv2Type type)
     {
         if (is_abondoned())
             return nullptr;
 
-        const woort_IRv2Value* const result = woort_IRv2_loadpvalue(_live_block(), ptr, type);
+        const woort_IRv2Value* const result = woort_IRv2_load_pvalue(_live_block(), ptr, type);
         if (result == nullptr)
             abondon();
         return result;
     }
 
-    bool IRCompiler::storepvalue(const woort_IRv2Value* ptr, const woort_IRv2Value* src)
+    bool IRCompiler::store_pvalue(const woort_IRv2Value* ptr, const woort_IRv2Value* src)
     {
         if (is_abondoned())
             return false;
 
-        if (!woort_IRv2_storepvalue(_live_block(), ptr, src))
+        if (!woort_IRv2_store_pvalue(_live_block(), ptr, src))
         {
             abondon();
             return false;
@@ -908,7 +755,7 @@ namespace wo
     {                                                                              \
         if (is_abondoned())                                                        \
             return nullptr;                                                        \
-        _as_same_integer(*this, a, b);                                             \
+        _promote_never_read_pair(*this, a, b);                                     \
         if (is_abondoned())                                                        \
             return nullptr;                                                        \
         woort_IRv2Block* const block = _live_block();                              \
@@ -949,7 +796,7 @@ namespace wo
         if (is_abondoned())
             return nullptr;
 
-        _as_same_integer(*this, a, b);
+        _promote_never_read_pair(*this, a, b);
         if (is_abondoned())
             return nullptr;
 
@@ -1020,26 +867,74 @@ namespace wo
 
     /////////////////////////////////////////////////////////////////////////////////////////////////////
 
-    const woort_IRv2Value* IRCompiler::get(
-        woort_IRv2Type type,
-        const woort_IRv2Value* container,
-        const woort_IRv2Value* index)
+    const woort_IRv2Value* IRCompiler::index_vec(
+        const woort_IRv2Value* vec,
+        const woort_IRv2Value* index,
+        woort_IRv2Type value_type)
     {
         if (is_abondoned())
             return nullptr;
 
-        const woort_IRv2Value* const result = woort_IRv2_get(_live_block(), type, container, index);
+        const woort_IRv2Value* const result =
+            woort_IRv2_index_vec(_live_block(), vec, convert(index, WOORT_IRv2_TYPE_INT), value_type);
         if (result == nullptr)
             abondon();
         return result;
     }
 
-    bool IRCompiler::set(const woort_IRv2Value* c, const woort_IRv2Value* idx, const woort_IRv2Value* val)
+    const woort_IRv2Value* IRCompiler::index_map(
+        const woort_IRv2Value* map,
+        const woort_IRv2Value* key,
+        woort_IRv2Type value_type)
+    {
+        if (is_abondoned())
+            return nullptr;
+
+        const woort_IRv2Value* const result =
+            woort_IRv2_index_map(_live_block(), map, key, value_type);
+        if (result == nullptr)
+            abondon();
+        return result;
+    }
+
+    const woort_IRv2Value* IRCompiler::index_string(
+        const woort_IRv2Value* str,
+        const woort_IRv2Value* index)
+    {
+        if (is_abondoned())
+            return nullptr;
+
+        const woort_IRv2Value* const result =
+            woort_IRv2_index_string(_live_block(), str, convert(index, WOORT_IRv2_TYPE_INT));
+        if (result == nullptr)
+            abondon();
+        return result;
+    }
+
+    const woort_IRv2Value* IRCompiler::index_struct(
+        const woort_IRv2Value* structure,
+        uint32_t field,
+        woort_IRv2Type type)
+    {
+        if (is_abondoned())
+            return nullptr;
+
+        const woort_IRv2Value* const result =
+            woort_IRv2_index_struct(_live_block(), structure, field, type);
+        if (result == nullptr)
+            abondon();
+        return result;
+    }
+
+    bool IRCompiler::set_vec(
+        const woort_IRv2Value* vec,
+        const woort_IRv2Value* index,
+        const woort_IRv2Value* val)
     {
         if (is_abondoned())
             return false;
 
-        if (!woort_IRv2_set(_live_block(), c, idx, val))
+        if (!woort_IRv2_set_vec(_live_block(), vec, convert(index, WOORT_IRv2_TYPE_INT), val))
         {
             abondon();
             return false;
@@ -1047,12 +942,47 @@ namespace wo
         return true;
     }
 
-    bool IRCompiler::set_or_insert(const woort_IRv2Value* c, const woort_IRv2Value* idx, const woort_IRv2Value* val)
+    bool IRCompiler::set_map(
+        const woort_IRv2Value* map,
+        const woort_IRv2Value* key,
+        const woort_IRv2Value* val)
     {
         if (is_abondoned())
             return false;
 
-        if (!woort_IRv2_set_or_insert(_live_block(), c, idx, val))
+        if (!woort_IRv2_set_map(_live_block(), map, key, val))
+        {
+            abondon();
+            return false;
+        }
+        return true;
+    }
+
+    bool IRCompiler::set_or_insert_map(
+        const woort_IRv2Value* map,
+        const woort_IRv2Value* key,
+        const woort_IRv2Value* val)
+    {
+        if (is_abondoned())
+            return false;
+
+        if (!woort_IRv2_set_or_insert_map(_live_block(), map, key, val))
+        {
+            abondon();
+            return false;
+        }
+        return true;
+    }
+
+    bool IRCompiler::set_struct(
+        const woort_IRv2Value* structure,
+        uint32_t field,
+        const woort_IRv2Value* val)
+    {
+        if (is_abondoned())
+            return false;
+
+        if (!woort_IRv2_set_struct(_live_block(), structure, field, val))
         {
             abondon();
             return false;
@@ -1075,13 +1005,13 @@ namespace wo
         return result;
     }
 
-    const woort_IRv2Value* IRCompiler::spread_rest(const woort_IRv2Value* vector, uint32_t fixed_count)
+    const woort_IRv2Value* IRCompiler::spread_rest(const woort_IRv2Value* vector, uint32_t fixed_count, bool boxed)
     {
         if (is_abondoned())
             return nullptr;
 
         const woort_IRv2Value* const result =
-            woort_IRv2_spread_rest(_live_block(), vector, fixed_count);
+            woort_IRv2_spread_rest(_live_block(), vector, fixed_count, boxed);
         if (result == nullptr)
             abondon();
         else
@@ -1091,20 +1021,25 @@ namespace wo
 
     const woort_IRv2Value* IRCompiler::spread_struct(
         const woort_IRv2Value* structure,
-        const std::vector<woort_IRv2Type>& field_types)
+        const std::vector<woort_IRv2SpreadFieldMode>& field_modes)
     {
         if (is_abondoned())
             return nullptr;
 
         const woort_IRv2Value* const result = woort_IRv2_spread_struct(
             _live_block(), structure,
-            field_types.empty() ? nullptr : field_types.data(),
-            (uint32_t)field_types.size());
+            field_modes.empty() ? nullptr : field_modes.data(),
+            (uint32_t)field_modes.size());
         if (result == nullptr)
             abondon();
         else
             m_spreads.insert(result);
         return result;
+    }
+
+    bool IRCompiler::is_spread(const woort_IRv2Value* value) const
+    {
+        return m_spreads.find(value) != m_spreads.end();
     }
 
     /////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1122,7 +1057,7 @@ namespace wo
         return result;
     }
 
-    const woort_IRv2Value* IRCompiler::mkvec(const std::vector<const woort_IRv2Value*>& elements)
+    const woort_IRv2Value* IRCompiler::mk_vec(const std::vector<const woort_IRv2Value*>& elements)
     {
         if (is_abondoned())
             return nullptr;
@@ -1131,15 +1066,15 @@ namespace wo
         if (!_collect(items, elements))
             return nullptr;
 
-        const woort_IRv2Value* const result =
-            woort_IRv2_mkvec(_live_block(), items.data(), (uint32_t)items.size());
+        const woort_IRv2Value* const result = woort_IRv2_mk_vec(
+            _live_block(), items.empty() ? nullptr : items.data(), (uint32_t)items.size());
         if (result == nullptr)
             abondon();
         return result;
     }
 
     // values: keys and values one after the other, k0, v0, k1, v1, ...
-    const woort_IRv2Value* IRCompiler::mkmap(const std::vector<const woort_IRv2Value*>& keys_and_values)
+    const woort_IRv2Value* IRCompiler::mk_map(const std::vector<const woort_IRv2Value*>& keys_and_values)
     {
         if (is_abondoned())
             return nullptr;
@@ -1152,14 +1087,14 @@ namespace wo
             return nullptr;
         }
 
-        const woort_IRv2Value* const result =
-            woort_IRv2_mkmap(_live_block(), items.data(), (uint32_t)items.size());
+        const woort_IRv2Value* const result = woort_IRv2_mk_map(
+            _live_block(), items.empty() ? nullptr : items.data(), (uint32_t)items.size());
         if (result == nullptr)
             abondon();
         return result;
     }
 
-    const woort_IRv2Value* IRCompiler::mkstruct(const std::vector<const woort_IRv2Value*>& fields)
+    const woort_IRv2Value* IRCompiler::mk_struct(const std::vector<const woort_IRv2Value*>& fields)
     {
         if (is_abondoned())
             return nullptr;
@@ -1168,19 +1103,19 @@ namespace wo
         if (!_collect(items, fields))
             return nullptr;
 
-        const woort_IRv2Value* const result =
-            woort_IRv2_mkstruct(_live_block(), items.data(), (uint32_t)items.size());
+        const woort_IRv2Value* const result = woort_IRv2_mk_struct(
+            _live_block(), items.empty() ? nullptr : items.data(), (uint32_t)items.size());
         if (result == nullptr)
             abondon();
         return result;
     }
 
-    const woort_IRv2Value* IRCompiler::mkunion(const woort_IRv2Value* payload, uint32_t union_id)
+    const woort_IRv2Value* IRCompiler::mk_union(const woort_IRv2Value* payload, uint32_t union_id)
     {
         if (is_abondoned())
             return nullptr;
 
-        const woort_IRv2Value* const result = woort_IRv2_mkunion(_live_block(), payload, union_id);
+        const woort_IRv2Value* const result = woort_IRv2_mk_union(_live_block(), payload, union_id);
         if (result == nullptr)
             abondon();
         return result;
@@ -1199,16 +1134,24 @@ namespace wo
         if (!_collect(list, args))
             return nullptr;
 
-        const woort_IRv2Value* const result =
-            woort_IRv2_call(_live_block(), target, list.data(), (uint32_t)list.size());
-        if (result == nullptr)
+        const bool has_return = m_return_types.at(target).has_value();
+        woort_IRv2Value* result = nullptr;
+        if (!woort_IRv2_call(
+            _live_block(),
+            target,
+            list.empty() ? nullptr : list.data(),
+            (uint32_t)list.size(),
+            has_return ? &result : nullptr))
+        {
             abondon();
+            return nullptr;
+        }
         return result;
     }
 
     const woort_IRv2Value* IRCompiler::call_value(
         const woort_IRv2Value* func_val,
-        woort_IRv2Type result_type,
+        std::optional<woort_IRv2Type> result_type,
         const std::vector<const woort_IRv2Value*>& args)
     {
         if (is_abondoned())
@@ -1218,10 +1161,18 @@ namespace wo
         if (!_collect(list, args))
             return nullptr;
 
-        const woort_IRv2Value* const result = woort_IRv2_call_value(
-            _live_block(), func_val, result_type, list.data(), (uint32_t)list.size());
-        if (result == nullptr)
+        woort_IRv2Value* result = nullptr;
+        if (!woort_IRv2_call_value(
+            _live_block(),
+            func_val,
+            result_type.has_value() ? &result_type.value() : nullptr,
+            list.empty() ? nullptr : list.data(),
+            (uint32_t)list.size(),
+            result_type.has_value() ? &result : nullptr))
+        {
             abondon();
+            return nullptr;
+        }
         return result;
     }
 
@@ -1236,25 +1187,33 @@ namespace wo
         if (!_collect(list, args))
             return nullptr;
 
-        const woort_IRv2Value* const result =
-            woort_IRv2_call_native(_live_block(), target, list.data(), (uint32_t)list.size());
-        if (result == nullptr)
+        const bool has_return = m_native_returns_value.at(target);
+        woort_IRv2Value* result = nullptr;
+        if (!woort_IRv2_call_native(
+            _live_block(),
+            target,
+            list.empty() ? nullptr : list.data(),
+            (uint32_t)list.size(),
+            has_return ? &result : nullptr))
+        {
             abondon();
+            return nullptr;
+        }
         return result;
     }
 
-    const woort_IRv2Value* IRCompiler::packargs()
+    const woort_IRv2Value* IRCompiler::pack_args()
     {
         if (is_abondoned())
             return nullptr;
 
-        const woort_IRv2Value* const result = woort_IRv2_packargs(_live_block());
+        const woort_IRv2Value* const result = woort_IRv2_pack_args(_live_block());
         if (result == nullptr)
             abondon();
         return result;
     }
 
-    const woort_IRv2Value* IRCompiler::mkclosure(
+    const woort_IRv2Value* IRCompiler::mk_closure(
         const woort_IRv2Function* function,
         const std::vector<const woort_IRv2Value*>& captures)
     {
@@ -1265,8 +1224,8 @@ namespace wo
         if (!_collect(list, captures))
             return nullptr;
 
-        const woort_IRv2Value* const result = woort_IRv2_mkclosure(
-            _live_block(), function, list.data(), (uint32_t)list.size());
+        const woort_IRv2Value* const result = woort_IRv2_mk_closure(
+            _live_block(), function, list.empty() ? nullptr : list.data(), (uint32_t)list.size());
         if (result == nullptr)
             abondon();
         return result;
@@ -1274,12 +1233,12 @@ namespace wo
 
     /////////////////////////////////////////////////////////////////////////////////////////////////////
 
-    bool IRCompiler::astore(const woort_IRv2Global* g, const woort_IRv2Value* src)
+    bool IRCompiler::a_store(const woort_IRv2Global* g, const woort_IRv2Value* src)
     {
         if (is_abondoned())
             return false;
 
-        if (!woort_IRv2_astore(_live_block(), g, src))
+        if (!woort_IRv2_a_store(_live_block(), g, src))
         {
             abondon();
             return false;
@@ -1287,12 +1246,12 @@ namespace wo
         return true;
     }
 
-    const woort_IRv2Value* IRCompiler::aload(const woort_IRv2Global* g)
+    const woort_IRv2Value* IRCompiler::a_load(const woort_IRv2Global* g)
     {
         if (is_abondoned())
             return nullptr;
 
-        const woort_IRv2Value* const result = woort_IRv2_aload(_live_block(), g);
+        const woort_IRv2Value* const result = woort_IRv2_a_load(_live_block(), g);
         if (result == nullptr)
             abondon();
         return result;
@@ -1474,12 +1433,12 @@ namespace wo
             abondon();
     }
 
-    void IRCompiler::debugtrap()
+    void IRCompiler::debug_trap()
     {
         if (is_abondoned())
             return;
 
-        if (!woort_IRv2_debugtrap(_live_block()))
+        if (!woort_IRv2_debug_trap(_live_block()))
             abondon();
     }
 
@@ -1501,12 +1460,13 @@ namespace wo
 
         // Nothing runs after a panic. The block still has to end, and a function
         // that returns a value ends with a return of that type.
-        const woort_IRv2Value* const never_read =
-            never_read_value(m_return_types.at(current.m_function));
-        if (never_read == nullptr && m_return_types.at(current.m_function) != WOORT_IRv2_TYPE_VOID)
+        const std::optional<woort_IRv2Type> return_type = m_return_types.at(current.m_function);
+        const woort_IRv2Value* never_read = nullptr;
+        if (return_type.has_value())
         {
-            abondon();
-            return;
+            never_read = never_read_value(return_type.value());
+            if (never_read == nullptr)
+                return;
         }
 
         if (!woort_IRv2_ret(block, never_read))

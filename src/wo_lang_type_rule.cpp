@@ -900,7 +900,7 @@ namespace wo
 
     }
 
-    woort_IRv2Type convert_lang_type_to_irv2(const lang_TypeInstance* type)
+    std::optional<woort_IRv2Type> convert_lang_type_to_irv2(const lang_TypeInstance* type)
     {
         using base_type = lang_TypeInstance::DeterminedType::base_type;
 
@@ -911,17 +911,16 @@ namespace wo
         {
         case base_type::VOID:
         case base_type::NOTHING:
-            return WOORT_IRv2_TYPE_VOID;
+            return std::nullopt;
         case base_type::DYNAMIC:
             return WOORT_IRv2_TYPE_DYN;
         case base_type::NIL:
             return WOORT_IRv2_TYPE_NIL;
+        case base_type::HANDLE:
         case base_type::INTEGER:
             return WOORT_IRv2_TYPE_INT;
         case base_type::REAL:
             return WOORT_IRv2_TYPE_REAL;
-        case base_type::HANDLE:
-            return WOORT_IRv2_TYPE_HANDLE;
         case base_type::BOOLEAN:
             return WOORT_IRv2_TYPE_BOOL;
         case base_type::STRING:
@@ -942,18 +941,14 @@ namespace wo
             return WOORT_IRv2_TYPE_CLOSURE;
         default:
             wo_error("Unexpected type.");
-            return WOORT_IRv2_TYPE_VOID;
+            return std::nullopt;
         }
     }
 
     woort_IRv2Type convert_lang_type_to_irv2_slot(const lang_TypeInstance* type)
     {
-        const woort_IRv2Type ir_type = convert_lang_type_to_irv2(type);
-
-        if (ir_type == WOORT_IRv2_TYPE_VOID)
-            return WOORT_IRv2_TYPE_NIL;
-
-        return ir_type;
+        const std::optional<woort_IRv2Type> ir_type = convert_lang_type_to_irv2(type);
+        return ir_type.value_or(WOORT_IRv2_TYPE_NIL);
     }
 #endif
 }
