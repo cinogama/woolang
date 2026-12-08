@@ -4367,6 +4367,7 @@ namespace wo
                                 AstFakeValueUnpack::IR_unpack_requirement{
                                     elem_count_to_be_expand,
                                     node->m_LANG_invoking_variadic_function,
+                                    {},
                             };
 
                             if (node->m_LANG_invoking_variadic_function)
@@ -4380,6 +4381,14 @@ namespace wo
                             auto* tuple_determined_type =
                                 unpacked_value_determined_value->m_external_type_description.m_tuple;
 
+                            std::vector<lang_TypeInstance*> expected_param_types;
+                            const size_t start_pos = argument_types.size();
+                            for (size_t i = 0; i < tuple_determined_type->m_element_types.size(); ++i)
+                            {
+                                if (start_pos + i < target_function_param_types.size())
+                                    expected_param_types.push_back(target_function_param_types[start_pos + i]);
+                            }
+
                             for (auto* type : tuple_determined_type->m_element_types)
                             {
                                 argument_types.push_back(
@@ -4390,6 +4399,7 @@ namespace wo
                                 AstFakeValueUnpack::IR_unpack_requirement{
                                     elem_count_to_be_expand,
                                     node->m_LANG_invoking_variadic_function,
+                                    std::move(expected_param_types),
                             };
 
                             node->m_LANG_certenly_function_argument_count +=

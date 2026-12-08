@@ -10,31 +10,6 @@ namespace wo
     using namespace ast;
     using namespace std;
 #ifndef WO_DISABLE_COMPILER
-    namespace
-    {
-        /*
-            When one side of an arithmetic or comparison operation comes from a
-            `nothing` expression (delivered as NIL), give it the peer's type as a
-            never-read placeholder.
-        */
-        void _promote_never_read_pair(
-            IRCompiler& c,
-            const woort_IRv2Value*& a,
-            const woort_IRv2Value*& b)
-        {
-            const woort_IRv2Type ta = woort_IRv2_type_of(a);
-            const woort_IRv2Type tb = woort_IRv2_type_of(b);
-
-            if (ta == tb)
-                return;
-
-            if (ta == WOORT_IRv2_TYPE_NIL)
-                a = c.never_read_value(tb);
-            else if (tb == WOORT_IRv2_TYPE_NIL)
-                b = c.never_read_value(ta);
-        }
-    }
-
     IRCompiler::IRCompiler()
     {
         m_compiler = woort_IRv2_compiler();
@@ -156,12 +131,7 @@ namespace wo
         bool jump_if_true,
         IRLabel* target)
     {
-        if (cond != nullptr && woort_IRv2_type_of(cond) != WOORT_IRv2_TYPE_BOOL)
-        {
-            cond = convert(cond, WOORT_IRv2_TYPE_BOOL);
-            if (is_abondoned())
-                return;
-        }
+        wo_assert(cond == nullptr || woort_IRv2_type_of(cond) == WOORT_IRv2_TYPE_BOOL);
 
         IRFunction& current = m_current_functions_stack.back();
 
@@ -391,20 +361,11 @@ namespace wo
         if (from == type)
             return value;
 
-        // A real `nil` converts to DYN by boxing; NIL from a `nothing`
-        // expression takes an unread value of the required type.
-        if (from == WOORT_IRv2_TYPE_NIL)
-        {
-            if (type == WOORT_IRv2_TYPE_DYN)
-                return box(value);
-
-            return never_read_value(type);
-        }
-
         // BOOL -> INT costs nothing in IRv2.
         if (type == WOORT_IRv2_TYPE_INT && from == WOORT_IRv2_TYPE_BOOL)
             return cast(value, WOORT_IRv2_TYPE_INT);
 
+        wo_assert(false && "Unexpected type conversion in IRCompiler::convert.");
         return value;
     }
 
@@ -755,9 +716,7 @@ namespace wo
     {                                                                              \
         if (is_abondoned())                                                        \
             return nullptr;                                                        \
-        _promote_never_read_pair(*this, a, b);                                     \
-        if (is_abondoned())                                                        \
-            return nullptr;                                                        \
+        wo_assert(woort_IRv2_type_of(a) == woort_IRv2_type_of(b));                 \
         woort_IRv2Block* const block = _live_block();                              \
         if (block == nullptr)                                                      \
             return nullptr;                                                        \
@@ -796,9 +755,7 @@ namespace wo
         if (is_abondoned())
             return nullptr;
 
-        _promote_never_read_pair(*this, a, b);
-        if (is_abondoned())
-            return nullptr;
+        wo_assert(woort_IRv2_type_of(a) == woort_IRv2_type_of(b));
 
         const woort_IRv2Value* const result = woort_IRv2_cmp(_live_block(), predicate, a, b);
         if (result == nullptr)

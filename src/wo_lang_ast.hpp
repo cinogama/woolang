@@ -646,6 +646,7 @@ namespace wo
             {
                 size_t m_require_unpack_count;
                 bool m_unpack_all;
+                std::vector<lang_TypeInstance*> m_expected_param_types;
             };
 
             AstValueBase* m_unpack_value;
