@@ -24,17 +24,17 @@ namespace test_enum
     enum EnumC
     {
         FIRST,              // No modifier.
-        private SECOND = 5, // Explicit value together with a modifier.
+        local SECOND = 5,   // Explicit value together with a modifier.
         THIRD,              // Same modifier as SECOND, joins its group.
-        public FOURTH,      // Modifier change starts a new group.
+        pub FOURTH,         // Modifier change starts a new group.
         FIFTH,              // Back to no modifier, another group.
     }
     /* Same for union items: plain makers and typed creators. */
     union UnionC
     {
         PLAIN,
-        private TAGGED(int),
-        public TEXT(string),
+        local TAGGED(int),
+        pub TEXT(string),
     }
     func union_code(v: UnionC)
     {
@@ -65,7 +65,7 @@ namespace test_enum
         test_equal(EnumC::FOURTH as int, 7);
         test_equal(EnumC::FIFTH as int, 8);
 
-        // Private / public items stay reachable inside the same file.
+        // Local / pub items stay reachable inside the same file.
         test_equal(union_code(UnionC::PLAIN), -1);
         test_equal(union_code(UnionC::TAGGED(42)), 42);
         test_equal(union_code(UnionC::TEXT("hi")), 2);

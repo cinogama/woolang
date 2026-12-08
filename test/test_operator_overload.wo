@@ -3,7 +3,7 @@ import test_tool;
 
 namespace test_operator_overload
 {
-    using SpString = string
+    type SpString: string
     {
         func operator + (a: SpString, b:int)
         {

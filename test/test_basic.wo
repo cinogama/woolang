@@ -7,7 +7,7 @@ namespace test_basic
 {
     namespace A
     {
-        using T = int;
+        type T: int;
         func foo()
         {
             return "A::foo";
@@ -26,21 +26,21 @@ namespace test_basic
             {
                 return "A::B::foo";
             }
-            using T = string;
+            type T: string;
         }
     }
-    using testvec3 = (real, real, real);
+    type testvec3: (real, real, real);
     
     func testvec3_expand(_: string, a: real, b: real, c: real)
     {
         return a as int + b as int + c as int;
     }
     
-    using Aaa = struct{
+    type Aaa: struct{
         b: Bbb
         }
     {
-        using Bbb = string;
+        type Bbb: string;
     }
     
     func abs<T>(v:T)
@@ -60,8 +60,8 @@ namespace test_basic
         }
     }
     
-    using SidBugSt = struct{x: map<int, mut int>};
-    using IndexOverload = nil
+    type SidBugSt: struct{x: map<int, mut int>};
+    type IndexOverload: nil
     {
         func operator [](_: IndexOverload, idx: int)=> int
         {
@@ -154,7 +154,7 @@ namespace test_basic
                                 a60 + a61 + a62 + a63 + a64 + a65 + a66 + a67 + a68 + a69;
     }
     
-    using empty_st = struct{};
+    type empty_st: struct{};
     
     func foo(a: int)
     {

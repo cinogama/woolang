@@ -131,7 +131,7 @@ namespace test_container
     {
         let iterator = iterable->iter;
 
-        alias elem_t = typeof(iterator->next->unwrap);
+        alias elem_t: typeof(iterator->next->unwrap);
         //                    ^^^^^^^^ Here!
         let elems = []mut as vec<elem_t>;
 

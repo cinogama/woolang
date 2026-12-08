@@ -3,7 +3,7 @@ import test_tool;
 
 namespace test_tuple
 {
-    using st1 = struct {
+    type st1: struct {
         a: string,
         b: real,
     };

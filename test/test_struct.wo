@@ -3,22 +3,22 @@ import test_tool;
 
 namespace test_struct
 {
-    using chstruct<T> = struct{
+    type chstruct<T>: struct{
         a: string,
         b: mut T
     };
-    using mystruct<T> = struct{
+    type mystruct<T>: struct{
         a: int,
         b: string,
         c: real,
         d: chstruct<string>,
         e: chstruct<T>
     };
-    using normalstruct = struct {
+    type normalstruct: struct {
         a : mut int,
         b : mut bool,
     };
-    using autojudge = struct {
+    type autojudge: struct {
         f: (int)=>string,
     };
 
@@ -27,7 +27,7 @@ namespace test_struct
         let v = []mut as vec<int>;
         let foo = func(n: int){v->add(n); return n;};
 
-        using St = struct{a: int, b: int, c: int};
+        type St: struct{a: int, b: int, c: int};
         let s = St{a = foo(1), c = foo(3), b = foo(2)};
 
         test_equal(v[0], 1);

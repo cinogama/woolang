@@ -160,10 +160,10 @@ let valof<T> = std::declval:<T>();
 let issame<A, B> = 
     valof:<A> is B && valof:<B> is A;
 
-alias bool_if_void<T> = 
+alias bool_if_void<T>: 
     typeof(issame:<T, void> ? valof:<bool> | valof:<T>);
 
-alias boom_t = typeof(func(){return 0;});
+alias boom_t: typeof(func(){return 0;});
 
 func main()
 {
@@ -179,10 +179,10 @@ let valof<T> = std::declval:<T>();
 let issame<A, B> = 
     valof:<A> is B && valof:<B> is A;
 
-alias bool_if_void<T> = 
+alias bool_if_void<T>: 
     typeof(issame:<T, void> ? valof:<bool> | valof:<T>);
 
-alias boom_t = void;
+alias boom_t: void;
 
 func main()
 {
@@ -198,10 +198,10 @@ let valof<T> = std::declval:<T>();
 let issame<A, B> = 
     valof:<A> is B && valof:<B> is A;
 
-alias bool_if_void<T> = 
+alias bool_if_void<T>: 
     typeof(issame:<T, void> ? valof:<bool> | valof:<T>);
 
-alias boom_t = void;
+alias boom_t: void;
 
 func main()
 {
@@ -241,16 +241,16 @@ func main()
         
         // Construct struct must complete.
         assure_compile_fail(@"
-            using st = struct{a: int, b: real};
+            type st: struct{a: int, b: real};
             do st{a = 15};
         "@);
             
         assure_compile_success(@"
-            using st = struct{m: array<mut int>};
+            type st: struct{m: array<mut int>};
             do st{m = []};
         "@);
         assure_compile_success(@"
-            using st = struct{m: array<int>};
+            type st: struct{m: array<int>};
             do st{m = []};
         "@);
                 
@@ -264,7 +264,7 @@ func main()
         "@);
         assure_compile_success(@"
             func foo(a){do a;}
-            using St = struct{m: (int)=>void};
+            type St: struct{m: (int)=>void};
 
             func foo2(f: (int)=>void){do f;}
             
@@ -276,7 +276,7 @@ func main()
                 
         assure_compile_success(@"
             func foo(a) where a is int; {}
-            using St = struct{m: (int)=>void};
+            type St: struct{m: (int)=>void};
             do St{m = foo};
         "@);
         assure_compile_success(@"
@@ -287,7 +287,7 @@ func main()
                 
         assure_compile_fail(@"
             func foo(a) where a is real; {do a;}
-            using St = struct{m: (int)=>void};
+            type St: struct{m: (int)=>void};
             do St{m = foo};
         "@);
         assure_compile_fail(@"
@@ -298,9 +298,9 @@ func main()
                 
         assure_compile_fail(@"let t = int{a = ""};"@);
         assure_compile_fail(@"let t = y{a = ""};"@);
-        assure_compile_fail(@"alias List<T> = (T, List<T>); do 0 as List<int>;"@); // Not crash!
-        assure_compile_fail(@"import pkg::std; alias List<T> = option<(T, List<T>)>; 
-                              let m = option::none as List<string>;"@); // Not crash!
+        assure_compile_fail(@"alias List<T>: (T, List<T>); do 0 as List<int>;"@); // Not crash!
+        assure_compile_fail(@"import pkg::std; alias List<T>: option<(T, List<T>)>; 
+                              let m = option::none: List<string>;"@); // Not crash!
             
         assure_compile_fail(@"let mut a = \_: int = 0;; a = \n = n;;"@);
         assure_compile_fail(@"let mut a = \_: int = 0;; a = \n: real = n;;"@);
@@ -310,31 +310,31 @@ func main()
         assure_compile_success(@"let mut a = [] as array<mut (int)=>int>; func foo<T>(x: T){return x;} a[0] = foo:<int>;"@);
         assure_compile_fail(@"let mut a = [] as array<mut (int)=>int>; func foo<T>(x: T){do x;} a[0] = foo:<int>;"@);
         
-        assure_compile_success(@"using autojudge = struct{f:(int)=>string}; do autojudge{f = \i = i as string;};"@);
-        assure_compile_fail(@"using autojudge = struct{f:(int)=>string}; do autojudge{f = \i, x = i as string;};"@);
-        assure_compile_fail(@"using autojudge = struct{f:(int)=>string}; do autojudge{f = \i = i as real;};"@);
-        assure_compile_fail(@"using autojudge = struct{f:(int)=>string}; do autojudge{f = \ = "";};"@);
+        assure_compile_success(@"type autojudge: struct{f:(int)=>string}; do autojudge{f = \i = i as string;};"@);
+        assure_compile_fail(@"type autojudge: struct{f:(int)=>string}; do autojudge{f = \i, x = i as string;};"@);
+        assure_compile_fail(@"type autojudge: struct{f:(int)=>string}; do autojudge{f = \i = i as real;};"@);
+        assure_compile_fail(@"type autojudge: struct{f:(int)=>string}; do autojudge{f = \ = "";};"@);
         
-        assure_compile_success(@"using autojudget<T, R> = struct{f:(T)=>R}; do autojudget{f = \_: int = "";};"@);
-        assure_compile_success(@"using autojudget<T, R> = struct{f:(T)=>R, n: T}; do autojudget{f = \_ = "";, n = 1};"@);
-        assure_compile_success(@"using autojudget<T, R> = struct{f:(T)=>R, n: T}; do autojudget{f = \_: int = "";, n = 1};"@);
-        assure_compile_fail(@"using autojudget<T, R> = struct{f:(T)=>R, n: T}; do autojudget{f = \_: int = "";, n = 1.25};"@);
-        assure_compile_fail(@"using autojudget<T, R> = struct{f:(T)=>R}; do autojudget{f = \_ = "";};"@);
+        assure_compile_success(@"type autojudget<T, R>: struct{f:(T)=>R}; do autojudget{f = \_: int = "";};"@);
+        assure_compile_success(@"type autojudget<T, R>: struct{f:(T)=>R, n: T}; do autojudget{f = \_ = "";, n = 1};"@);
+        assure_compile_success(@"type autojudget<T, R>: struct{f:(T)=>R, n: T}; do autojudget{f = \_: int = "";, n = 1};"@);
+        assure_compile_fail(@"type autojudget<T, R>: struct{f:(T)=>R, n: T}; do autojudget{f = \_: int = "";, n = 1.25};"@);
+        assure_compile_fail(@"type autojudget<T, R>: struct{f:(T)=>R}; do autojudget{f = \_ = "";};"@);
         
-        assure_compile_success(@"using autojudget<T, R> = struct{f:(T)=>R}; do autojudget:<int, string>{f = \_ = "";};"@);
-        assure_compile_fail(@"using autojudget<T, R> = struct{f:(T)=>R}; do autojudget:<int>{f = \n = "";};"@);
+        assure_compile_success(@"type autojudget<T, R>: struct{f:(T)=>R}; do autojudget:<int, string>{f = \_ = "";};"@);
+        assure_compile_fail(@"type autojudget<T, R>: struct{f:(T)=>R}; do autojudget:<int>{f = \n = "";};"@);
         
-        assure_compile_success(@"using autojudget<T> = struct{m: T}; do autojudget{m = 2};"@);
-        assure_compile_fail(@"using autojudget<T> = struct{m: T}; do autojudget{m = 2}.m = 5;"@);
+        assure_compile_success(@"type autojudget<T>: struct{m: T}; do autojudget{m = 2};"@);
+        assure_compile_fail(@"type autojudget<T>: struct{m: T}; do autojudget{m = 2}.m = 5;"@);
         
-        assure_compile_success(@"using autojudget<T> = struct{m: T}; do autojudget{m = mut 2};"@);
-        assure_compile_success(@"using autojudget<T> = struct{m: T}; do autojudget{m = mut 2}.m = 5;"@);
+        assure_compile_success(@"type autojudget<T>: struct{m: T}; do autojudget{m = mut 2};"@);
+        assure_compile_success(@"type autojudget<T>: struct{m: T}; do autojudget{m = mut 2}.m = 5;"@);
         
-        assure_compile_success(@"using autojudget<T> = struct{m: mut T, i: T}; do autojudget{m = mut 2, i = 6}.m = 5;"@);
-        assure_compile_fail(@"using autojudget<T> = struct{m: mut T, i: T}; do autojudget{m = mut 2, i = 6}.i = 7;"@);
+        assure_compile_success(@"type autojudget<T>: struct{m: mut T, i: T}; do autojudget{m = mut 2, i = 6}.m = 5;"@);
+        assure_compile_fail(@"type autojudget<T>: struct{m: mut T, i: T}; do autojudget{m = mut 2, i = 6}.i = 7;"@);
         
-        assure_compile_success(@"using autojudget<T> = struct{m: mut T, i: T}; do autojudget{m = mut 2, i = 6} as autojudget<int>;"@);
-        assure_compile_fail(@"using autojudget<T> = struct{m: mut T, i: T}; do autojudget{m = mut 2, i = 6} as autojudget<mut int>;"@);
+        assure_compile_success(@"type autojudget<T>: struct{m: mut T, i: T}; do autojudget{m = mut 2, i = 6} as autojudget<int>;"@);
+        assure_compile_fail(@"type autojudget<T>: struct{m: mut T, i: T}; do autojudget{m = mut 2, i = 6} as autojudget<mut int>;"@);
         
         // Template args must match
         assure_compile_fail(@"func foo<T,U>(){} foo:<int>();"@);
@@ -436,14 +436,14 @@ func main()
         
         // Only index struct by const str
         assure_compile_fail(@"
-            using st = struct{a: int}; 
+            type st: struct{a: int}; 
             let s = st{a = 1}; 
             let mut i = "a"; 
             let b = s[i];
         "@);
             
         assure_compile_success(@"
-            using st = struct{a: int}; 
+            type st: struct{a: int}; 
             let s = st{a = 1}; 
             let i = "a"; 
             let b = s[i];
@@ -451,7 +451,7 @@ func main()
             
         assure_compile_success(@"
             import pkg::std;
-            using List<T> = struct{
+            type List<T>: struct{
                 e: T,
                 next: option<List<T>>,
             };
@@ -460,7 +460,7 @@ func main()
             
         assure_compile_success(@"
             import pkg::std;
-            using List<T> = struct{
+            type List<T>: struct{
                 e: T,
                 next: option<List<T>>,
             };
@@ -469,17 +469,17 @@ func main()
             
         // immutable member cannot be assign
         assure_compile_fail(@"
-            using st = struct{a: int}; 
+            type st: struct{a: int}; 
             let s = st{a = 1}; 
             s.a = 25;
         "@);
         assure_compile_fail(@"
-            using st = struct{a: mut int}; 
+            type st: struct{a: mut int}; 
             let s = st{a = 1}; 
             s.a = 25;
         "@);
         assure_compile_success(@"
-            using st = struct{a: mut int}; 
+            type st: struct{a: mut int}; 
             let s = st{a = mut 1}; 
             s.a = 25;
         "@);
@@ -506,12 +506,12 @@ func main()
         assure_compile_fail(@"let a = 5; let b = a[7];"@);
         assure_compile_fail(@"let a = [1]; let b = a["index"];"@);
         assure_compile_fail(@"
-            using st = struct{a: int};
+            type st: struct{a: int};
             let s = st{a = 15};
             let b = s.b;
         "@);
         assure_compile_fail(@"
-            using st = struct{a: int};
+            type st: struct{a: int};
             let s = st{a = 15};
             let b = s[0];
         "@);
@@ -618,17 +618,17 @@ func main()
         assure_compile_success(@"
             import pkg::std;
             let a = option::value(2);
-            do a as option<int>;
+            do a: option<int>;
         "@);
         assure_compile_success(@"
             import pkg::std;
             let a = option::value(option::value(option::value(2)));
-            do a=>>\elem = elem;=>>\elem = elem; as option<int>;
+            do a=>>\elem = elem;=>>\elem = elem;: option<int>;
         "@);
         assure_compile_fail(@"
             import pkg::std;
             let a = option::value(option::value(option::value(2)));
-            do a=>>\elem = elem;=>>\elem = elem; as option<option<int>>;
+            do a=>>\elem = elem;=>>\elem = elem;: option<option<int>>;
         "@);
                 
         // Logic op only accept bool
@@ -672,9 +672,9 @@ func main()
         // redefine
         assure_compile_fail(@"let a = 0; let a = 1;"@);
         assure_compile_fail(@"func a(){} let a = 1;"@);
-        assure_compile_fail(@"using a = int; let a = 1;"@);
-        assure_compile_fail(@"let a = 1; using a = int;"@);
-        assure_compile_fail(@"using a = int; using a = real;"@);
+        assure_compile_fail(@"type a: int; let a = 1;"@);
+        assure_compile_fail(@"let a = 1; type a: int;"@);
+        assure_compile_fail(@"type a: int; type a: real;"@);
         
         // invalid index of tuple
         assure_compile_fail(@"let a = (1,2); a[5] = 6;"@);
@@ -871,7 +871,7 @@ func main()
         assure_compile_fail(@"
             import pkg::std;
             func foo(){}
-            using sp_t = string;
+            type sp_t: string;
             let v = 
                 option::value(0)
                     ->map(\_:int=foo();)
@@ -967,7 +967,7 @@ func main()
         assure_compile_fail(@"
             namespace prot
             {
-                protected func foo(){}
+                internal func foo(){}
             }
             foo();
         "@);
@@ -1003,8 +1003,8 @@ func main()
         "@);
             
         assure_compile_success(@"
-            using st<T> = struct{a: T}; 
-            using st2<F> = struct{b: st:<F>, c: st<F>}; // Both :< & < in type is valid.
+            type st<T>: struct{a: T}; 
+            type st2<F>: struct{b: st:<F>, c: st<F>}; // Both :< & < in type is valid.
 
             let x = st:<string>{a = "abc" };
             let y = st2:<string>{b = x, c = x};
@@ -1109,7 +1109,7 @@ func main()
             "@);
             
         assure_compile_success(@"
-            using E = struct{a : mut string};
+            type E: struct{a : mut string};
             do E{a = mut 1 as string};
             "@);
             
@@ -1152,32 +1152,38 @@ func main()
         assure_compile_success(@"
             namespace aaa
             {
-                protected using example_t = int;
-                public func foo()
+                pub type example_t: internal int
                 {
-                    return 0 as example_t;
+                    pub func foo()
+                    {
+                        return 0 as example_t;
+                    }
                 }
             }
-            let a = aaa::foo() : aaa::example_t;
+            let a = aaa::example_t::foo() : aaa::example_t;
             "@);
         assure_compile_fail(@"
             namespace aaa
             {
-                protected using example_t = int;
-                public func foo()
+                pub type example_t: internal int
                 {
-                    return 0 as example_t;
+                    pub func foo()
+                    {
+                        return 0 as example_t;
+                    }
                 }
             }
-            let a = aaa::foo() as aaa::example_t;
+            let a = aaa::example_t::foo() as aaa::example_t;
             "@);
         assure_compile_fail(@"
             namespace aaa
             {
-                protected using example_t = int;
-                public func foo()
+                pub type example_t: internal int
                 {
-                    return 0 as example_t;
+                    pub func foo()
+                    {
+                        return 0 as example_t;
+                    }
                 }
             }
             let a = 0 as aaa::example_t;
@@ -1186,21 +1192,25 @@ func main()
         assure_compile_success(@"
             namespace aaa
             {
-                protected using example_t = struct{_: void};
-                public func foo()
+                pub type example_t: internal struct{_: void}
                 {
-                    return example_t{_ = do nil};
+                    pub func foo()
+                    {
+                        return example_t{_ = do nil};
+                    }
                 }
             }
-            let a = aaa::foo() : aaa::example_t;
+            let a = aaa::example_t::foo() : aaa::example_t;
             "@);
         assure_compile_fail(@"
             namespace aaa
             {
-                protected using example_t = struct{_: void};
-                public func foo()
+                pub type example_t: internal struct{_: void}
                 {
-                    return example_t{_ = do nil};
+                    pub func foo()
+                    {
+                        return example_t{_ = do nil};
+                    }
                 }
             }
             let a = aaa::example_t{_ = do nil};
@@ -1208,10 +1218,12 @@ func main()
         assure_compile_fail(@"
             namespace aaa
             {
-                protected using example_t = struct{_: void};
-                public func foo()
+                pub type example_t: internal struct{_: void}
                 {
-                    return example_t{_ = do nil};
+                    pub func foo()
+                    {
+                        return example_t{_ = do nil};
+                    }
                 }
             }
             let a = struct{_ = do nil} as aaa::example_t;
@@ -1219,8 +1231,8 @@ func main()
         assure_compile_success(@"
             namespace aaa
             {
-                using example_t = struct{_: void};
-                public func foo()
+                type example_t: struct{_: void};
+                pub func foo()
                 {
                     return example_t{_ = do nil};
                 }
@@ -1230,18 +1242,18 @@ func main()
                 
         assure_compile_success(@"
             import pkg::std;
-            using RecursiveT = (RecursiveT, void);
-            do option::none as option<RecursiveT>;
+            type RecursiveT: (RecursiveT, void);
+            do option::none: option<RecursiveT>;
             "@);
         assure_compile_success(@"
             import pkg::std;
-            using RecursiveT = (void, RecursiveT);
-            do option::none as option<RecursiveT>;
+            type RecursiveT: (void, RecursiveT);
+            do option::none: option<RecursiveT>;
             "@);
         assure_compile_success(@"
             import pkg::std;
-            using RecursiveT = (RecursiveT, RecursiveT);
-            do option::none as option<RecursiveT>;
+            type RecursiveT: (RecursiveT, RecursiveT);
+            do option::none: option<RecursiveT>;
             "@);
                 
         assure_compile_success(@"
@@ -1273,11 +1285,11 @@ func main()
             "@);
                 
         assure_compile_success(@"
-            alias A<T> = struct{a: T<int>};
+            alias A<T>: struct{a: T<int>};
             let a = [] as array<A<array<nothing>>>;
             "@);
         assure_compile_fail(@"
-            alias A<T> = struct{a: T<int>};
+            alias A<T>: struct{a: T<int>};
             let a = [] as array<A<int>>;
             "@);
                 
@@ -1294,7 +1306,7 @@ func main()
                 let a = option::value(nil as dynamic)
                     =>> \e = e is T? option::value(e as T) | option::none;
                     ;
-                do a as option<int>;
+                do a: option<int>;
             }
             foo:<int>();
             "@);
@@ -1305,7 +1317,7 @@ func main()
                 let a = option::value(nil as dynamic)
                     =>> \e = e is T? option::value(e as T) | option::none;
                     ;
-                do a as option<string>;
+                do a: option<string>;
             }
             foo:<string>();
             "@);
@@ -1316,7 +1328,7 @@ func main()
                 let a = option::value(nil as dynamic)
                     =>> \e = e is T? option::value(e as T) | option::none;
                     ;
-                do a as option<string>;
+                do a: option<string>;
             }
             foo:<int>();
             "@);
@@ -1324,7 +1336,7 @@ func main()
          assure_compile_success(@"
             namespace Aaa
             {
-                using Aba<T> = T;
+                type Aba<T>: T;
                 func foo<T>(_: T, _: (Aba<T>)=> void)
                 {
 
@@ -1333,9 +1345,9 @@ func main()
                 {
 
                 }
-                using Att<T> = struct{a : ()=> Aba<T>};
-                using Ati = struct{a : ()=> Aba<int>};
-                using Atfi = struct{a : (Aba<int>)=> void};
+                type Att<T>: struct{a : ()=> Aba<T>};
+                type Ati: struct{a : ()=> Aba<int>};
+                type Atfi: struct{a : (Aba<int>)=> void};
             }
 
             Aaa::foo(6, func(n){do n;});
@@ -1347,11 +1359,11 @@ func main()
             "@);
             
         assure_compile_success(@"
-            using a = struct {a: mut (int)=>nil};
+            type a: struct {a: mut (int)=>nil};
             do a{a = mut \_=nil;};
             "@);
         assure_compile_fail(@"
-            using a = struct {a: mut (int)=>nil};
+            type a: struct {a: mut (int)=>nil};
             do a{a = mut \_,_=nil;};
             "@);
         assure_compile_success(@"
@@ -1444,7 +1456,7 @@ func main()
             f->foo;
         "@);
         assure_compile_fail(@"
-            using function = int;
+            type function: int;
         "@);
         assure_compile_fail(@"
             enum function
@@ -1453,25 +1465,25 @@ func main()
             }
         "@);
         assure_compile_success(@"
-            using AA = struct{protected __m: int};
+            type AA: struct{internal __m: int};
             let a = AA{__m = 5};
         "@);
         assure_compile_success(@"
-            using AA = struct{protected __m: int};
+            type AA: struct{internal __m: int};
             let a = struct{__m = 5} as AA;
         "@);
         assure_compile_success(@"
-            using AA = struct{__m: int};
+            type AA: struct{__m: int};
             let a = AA{__m = 5};
         "@);
         assure_compile_success(@"
-            using AA = struct{public __m: int};
+            type AA: struct{pub __m: int};
             let a = AA{__m = 5};
         "@);
         assure_compile_success(@"
-            using AA = struct{protected __m: int}
+            type AA: struct{internal __m: int}
             {
-                public func create()
+                pub func create()
                 {
                     return AA{__m = 5};
                 }
@@ -1481,9 +1493,9 @@ func main()
         assure_compile_fail(@"
             namespace DDD
             {
-                using AA = struct{protected __m: int}
+                type AA: struct{internal __m: int}
                 {
-                    public func create()
+                    pub func create()
                     {
                         return AA{__m = 5};
                     }
@@ -1496,9 +1508,9 @@ func main()
         assure_compile_success(@"
             namespace DDD
             {
-                using AA = struct{protected __m: int}
+                type AA: struct{internal __m: int}
                 {
-                    public func create()
+                    pub func create()
                     {
                         return AA{__m = 5};
                     }
@@ -1514,10 +1526,10 @@ func main()
         assure_compile_fail(@"
             namespace DDD
             {
-                using AA = struct{protected __m: int}
+                type AA: struct{internal __m: int}
                 {
-                    using AA = int;
-                    public func create()
+                    type AA: int;
+                    pub func create()
                     {
                         return AA{__m = 5};
                     }
@@ -1529,32 +1541,32 @@ func main()
         "@);
                 
         assure_compile_success(@"
-            using AA = struct{protected __m: int}
+            type AA: struct{internal __m: int}
             {
-                using AA = real;
-                public func create()
+                type AA: real;
+                pub func create()
                 {
                     return BB{__m = 5};
                 }
             }
 
-            alias BB = AA;
+            alias BB: AA;
 
             let a = AA::create() as BB as AA;
         "@);
         assure_compile_fail(@"
             namespace DDD
             {
-                using AA = struct{protected __m: int}
+                type AA: struct{internal __m: int}
                 {
-                    using AA = real;
-                    public func create()
+                    type AA: real;
+                    pub func create()
                     {
                         return BB{__m = 5};
                     }
                 }
             }
-            alias BB = DDD::AA;
+            alias BB: DDD::AA;
 
             let a = DDD::AA::create() as DDD::AA as BB;
 
@@ -1563,17 +1575,17 @@ func main()
         assure_compile_fail(@"
             namespace DDD
             {
-                using AA = struct{protected __m: int}
+                type AA: struct{internal __m: int}
                 {
-                    using AA = real;
-                    public func create()
+                    type AA: real;
+                    pub func create()
                     {
                         return BB{__m = 5};
                     }
                 }
             }
 
-            alias BB = DDD::AA;
+            alias BB: DDD::AA;
 
             let a = DDD::AA::create() as DDD::AA as BB as DDD::AA;
 
@@ -1585,17 +1597,17 @@ func main()
         assure_compile_success(@"
             namespace DDD
             {
-                using AA = struct{protected __m: int}
+                type AA: struct{internal __m: int}
                 {
-                    using AA = real;
-                    public func create()
+                    type AA: real;
+                    pub func create()
                     {
                         return BB{__m = 5};
                     }
                 }
             }
 
-            alias BB = DDD::AA;
+            alias BB: DDD::AA;
 
             let a = DDD::AA::create() as DDD::AA as BB as DDD::AA;
 
@@ -1605,32 +1617,32 @@ func main()
             }
         "@);
         assure_compile_success(@"
-            using AA = struct{protected __m: int}
+            type AA: struct{internal __m: int}
             {
-                using AA = real;
-                public func create()
+                type AA: real;
+                pub func create()
                 {
                     return BB{__m = 5};
                 }
             }
 
-            alias BB = AA;
+            alias BB: AA;
 
             let a = AA::create() as AA as BB as AA;
 
             do a.__m;
         "@);
         assure_compile_success(@"
-            using AA = struct{protected __m: int}
+            type AA: struct{internal __m: int}
             {
-                using AA = real;
-                public func create()
+                type AA: real;
+                pub func create()
                 {
                     return BB{__m = 5};
                 }
             }
 
-            alias BB = AA;
+            alias BB: AA;
 
             let a = AA::create() as AA as BB as AA;
 
@@ -1640,16 +1652,16 @@ func main()
             }
         "@);
         assure_compile_success(@"
-            using AA = struct{protected __m: int}
+            type AA: struct{internal __m: int}
             {
-                using AA = real;
-                public func create()
+                type AA: real;
+                pub func create()
                 {
                     return BB{__m = 5};
                 }
             }
 
-            alias BB = AA;
+            alias BB: AA;
 
             let a = AA::create() as AA as BB as AA;
 
@@ -1702,14 +1714,14 @@ func main()
         assure_compile_success(@"
         import pkg::std;
 
-        using aa = void
+        type aa: void
         {
-            alias test<T> = typeof(std::declval:<T>()->foo);
+            alias test<T>: typeof(std::declval:<T>()->foo);
         }
 
         namespace xxx
         {
-            using aa<T> = void
+            type aa<T>: void
             {
                 func foo<T>(_: aa<T>){}
             }
@@ -1719,18 +1731,18 @@ func main()
         "@);
             
         assure_compile_success(@"
-        using aa = void
+        type aa: void
         {
-            alias test<T> = typeof:<T>::ut;
+            alias test<T>: typeof:<T>::ut;
 
-            alias ut = real;
+            alias ut: real;
         }
 
         namespace xxx
         {
-            using aa<T> = void
+            type aa<T>: void
             {
-                alias ut = void;
+                alias ut: void;
             }
         }
 
@@ -1738,18 +1750,18 @@ func main()
         "@);
             
         assure_compile_fail(@"
-        using aa = void
+        type aa: void
         {
-            alias test<T> = typeof:<T>::ut;
+            alias test<T>: typeof:<T>::ut;
 
-            alias ut = real;
+            alias ut: real;
         }
 
         namespace xxx
         {
-            using aa<T> = void
+            type aa<T>: void
             {
-                alias ut = int;
+                alias ut: int;
             }
         }
 
@@ -1757,19 +1769,19 @@ func main()
         "@);
             
         assure_compile_success(@"
-        using aa = void
+        type aa: void
         {
-            alias test<T> = typeof:<T>::ut;
+            alias test<T>: typeof:<T>::ut;
 
-            alias bx = real;
+            alias bx: real;
         }
 
         namespace xxx
         {
-            using aa<T> = void
+            type aa<T>: void
             {
-                alias ut = bx;
-                alias bx = void;
+                alias ut: bx;
+                alias bx: void;
             }
         }
 
@@ -1777,16 +1789,16 @@ func main()
         "@);
             
         assure_compile_success(@"
-        using aa = void
+        type aa: void
         {
-            alias test<T> = typeof(typeof:<T>::bk:<T>);
+            alias test<T>: typeof(typeof:<T>::bk:<T>);
 
             let bk = 0;
         }
 
         namespace xxx
         {
-            using aa<T> = void
+            type aa<T>: void
             {
                 let bk<T> = nil;
             }
@@ -1801,7 +1813,7 @@ func main()
             do a.val;
         "@);
         assure_compile_success(@"
-            using example = struct {val: int};
+            type example: struct {val: int};
             let a = [][0] as example;
             do a.val;
         "@);
@@ -1811,7 +1823,7 @@ func main()
 
         func foo<T>(_)=> option<T>
         {
-            return option::none as option<T>;
+            return option::none: option<T>;
         }
 
         do func(_: (int)=>option<int>){}(foo);
@@ -1824,7 +1836,7 @@ func main()
         {
             func foo<T>(_)=> option<T>
             {
-                return ::option::none as option<T>;
+                return ::option::none: option<T>;
             }
         }
         do func(_: (int)=>option<int>){}(fxx::foo);
@@ -1835,7 +1847,7 @@ func main()
 
         namespace fxx
         {
-            alias option<T> = void;
+            alias option<T>: void;
 
             func foo<T>(_)=> option<T>
             {
@@ -1849,12 +1861,12 @@ func main()
         import pkg::std;
 
         namespace interface{
-            using Instance = dynamic;
+            type Instance: dynamic;
         }
-        protected using Proxy = struct {
+        internal type Proxy: struct {
             work: (interface::Instance,) => void,
         };
-        protected let proxy<T> = Proxy {
+        internal let proxy<T> = Proxy {
             work = \self = self->unsafe::cast:<T>->typeof:<T>::work();
         };
         namespace int
@@ -1868,12 +1880,12 @@ func main()
         import pkg::std;
 
         namespace interface{
-            using Instance = dynamic;
+            type Instance: dynamic;
         }
-        protected using Proxy = struct {
+        internal type Proxy: struct {
             work: (interface::Instance,) => void,
         };
-        protected let proxy<T> = Proxy {
+        internal let proxy<T> = Proxy {
             work = \self = self->unsafe::cast:<T>->typeof:<T>::work();
         };
         do proxy:<int>;
@@ -1960,7 +1972,7 @@ func main()
         assure_compile_fail(@"
         import pkg::std;
 
-        using mx = struct{a: int, a: int};
+        type mx: struct{a: int, a: int};
         "@);
             
         assure_compile_fail(@"
@@ -1968,7 +1980,7 @@ func main()
         "@);
             
         assure_compile_fail(@"
-        using mx = struct{a: int, b: int};
+        type mx: struct{a: int, b: int};
         let m = mx{a = 0, a = 0};
         "@);
             
@@ -2016,7 +2028,7 @@ func main()
         assure_compile_success(@"
         namespace foo
         {
-            using AA = int;
+            type AA: int;
             union BB
             {
                 AA(AA),
@@ -2107,11 +2119,11 @@ func main()
 
             using std;
 
-            using MyT<N: int> = void;
+            type MyT<N: int>: void;
 
-            alias Aim = MyT<{128}>;
+            alias Aim: MyT<{128}>;
 
-            using ExMyT<T> = int;
+            type ExMyT<T>: int;
             let ConstHelper<C: ExMyT<MyT<{N}, int, string>>, N: T, T> = N;
             let Const<T> = ConstHelper:<{0 as ExMyT<T>}>;
 
@@ -2122,11 +2134,11 @@ func main()
 
             using std;
 
-            using MyT<N: int> = void;
+            type MyT<N: int>: void;
 
-            alias Aim = MyT<{128}>;
+            alias Aim: MyT<{128}>;
 
-            using ExMyT<T> = int;
+            type ExMyT<T>: int;
             let ConstHelper<C: ExMyT<MyT<{N}>>, N: T, T> = N;
             let Const<T> = ConstHelper:<{0 as ExMyT<T>}>;
 
@@ -2600,7 +2612,7 @@ func main()
         foo(0);
         "@);
         assure_compile_success(@"
-        using user_handle_t = handle;
+        type user_handle_t: handle;
         let a = 0 as handle as user_handle_t;
         "@);
                 
@@ -2610,7 +2622,7 @@ func main()
         assure_compile_fail(@"$"@);
         
         assure_compile_success(@"
-        using Example = struct{}
+        type Example: struct{}
         {
             func operator as(_: Example)
             {
@@ -2621,7 +2633,7 @@ func main()
         do s as string;
         "@);
         assure_compile_fail(@"
-        using Example = struct{}
+        type Example: struct{}
         {
             func operator as(_: Example)
             {
@@ -2632,7 +2644,7 @@ func main()
         do s as int;
         "@);
         assure_compile_success(@"
-        using Example = struct{}
+        type Example: struct{}
         {
             func operator as<T>(_: Example)
             {
@@ -2643,7 +2655,7 @@ func main()
         do s as string;
         "@);
         assure_compile_success(@"
-        using Example<U> = struct{}
+        type Example<U>: struct{}
         {
             func operator as<T, U>(_: Example<U>)
             {
@@ -2654,7 +2666,7 @@ func main()
         do s as string;
         "@);
         assure_compile_fail(@"
-        using Example = struct{}
+        type Example: struct{}
         {
             func operator as<T>(_: Example)
             {
@@ -2676,12 +2688,12 @@ func main()
         "@);
             
         assure_compile_fail(@"
-        using A = A;
+        type A: A;
         do nil as raw A;
         "@);
 
         assure_compile_fail(@"
-        using A = A;
+        type A: A;
         do nil: raw A;
         "@);
     }
@@ -2742,7 +2754,7 @@ let HaveFoo<T> = typeof<T>::foo is ()=> void;
 
 do HaveFoo:<Bar>;
 
-using Bar = struct{}
+type Bar: struct{}
 {
     func create()=> Bar
         where HaveFoo:<Bar>;
@@ -2764,7 +2776,7 @@ let HaveFoo<T> = typeof<T>::foo is ()=> void;
 
 do HaveFoo:<Bar>;
 
-using Bar = struct{}
+type Bar: struct{}
 {
     func create()=> Bar
         where HaveFoo:<Bar>;
@@ -2787,7 +2799,7 @@ let HaveFoo<T> = typeof<T>::foo is ()=> void;
 
 do HaveFoo:<Bar>;
 
-using Bar = struct{}
+type Bar: struct{}
 {
     func create()
         where HaveFoo:<Bar>;
@@ -2807,7 +2819,7 @@ using Bar = struct{}
         assure_compile_success(@"
 let HaveFoo<T> = typeof<T>::foo is ()=> void;
 
-using Bar = struct{}
+type Bar: struct{}
 {
     func create()=> Bar
         where HaveFoo:<Bar>;
@@ -2831,7 +2843,7 @@ let HaveFoo<T> = typeof<T>::foo is ()=> int;
 
 do HaveFoo:<Bar>;
 
-using Bar = struct{}
+type Bar: struct{}
 {
     func create()=> Bar
         where HaveFoo:<Bar>;
@@ -2853,7 +2865,7 @@ let HaveFoo<T> = typeof<T>::foo is ()=> void;
 
 do HaveFoo:<Bar>;
 
-using Bar = struct{}
+type Bar: struct{}
 {
     func create()=> Bar
         where HaveFoo:<Bar> && false;
@@ -2910,14 +2922,14 @@ do A:<int>;
         
         /* Duplicate attributes — ast.cpp:265, 273, 283. */
         assure_compile_fail(@"static static let a = 1;"@);
-        assure_compile_fail(@"public private let a = 1;"@);
-        assure_compile_fail(@"public public let a = 1;"@);
+        assure_compile_fail(@"pub local let a = 1;"@);
+        assure_compile_fail(@"pub pub let a = 1;"@);
         
         /* Best-effort: export import grammar form — grammar.cpp:110. */
         assure_compile_success(@"export import pkg::std;"@);
         
-        /* Private field — compiles fine, just exercises the parser path. */
-        assure_compile_success(@"using S = struct{private f: int};
+        /* Local field — compiles fine, just exercises the parser path. */
+        assure_compile_success(@"type S: struct{local f: int};
                              let s = S{f=1}; do s.f;"@);
             
         /* Best-effort: trigger u8enstring via constant in type-mismatch error.
@@ -2950,20 +2962,20 @@ do A:<int>;
     /* Per-item access modifiers on enum/union items.
        Consecutive items sharing one modifier form one define group;
        modifier-less items inherit the enum/union's own attribute.
-       protected symbols of the generated eponymous namespace are not
-       reachable from outside it, private only inside the same source. */
+       internal symbols of the generated eponymous namespace are not
+       reachable from outside it, local only inside the same source. */
     func test_compile_enum_union_item_access_modifier()
     {
         /* Parse + grouping runs: a modifier change splits the groups,
            plain commas inside one run do not. */
         assure_compile_success(@"
-            enum Test { A, private B, C, public D }
+            enum Test { A, local B, C, pub D }
             do Test::A; do Test::B; do Test::C; do Test::D;
         "@);
 
         /* Explicit values combine with modifiers. */
         assure_compile_success(@"
-            enum Test { private A = 5, B }
+            enum Test { local A = 5, B }
             do Test::A; do Test::B;
         "@);
 
@@ -2971,7 +2983,7 @@ do A:<int>;
         assure_compile_fail(@"
             namespace aaa
             {
-                protected enum Test { A, public B }
+                internal enum Test { A, pub B }
             }
             do aaa::Test::A;
         "@);
@@ -2980,19 +2992,19 @@ do A:<int>;
         assure_compile_success(@"
             namespace aaa
             {
-                protected enum Test { public A }
+                internal enum Test { pub A }
             }
             do aaa::Test::A;
         "@);
 
-        /* Item-level protected is not reachable from outside the enum's
+        /* Item-level internal is not reachable from outside the enum's
            generated namespace. */
         assure_compile_fail(@"
-            enum Test { protected A }
+            enum Test { internal A }
             do Test::A;
         "@);
         assure_compile_fail(@"
-            enum Test { public A, private B, protected C }
+            enum Test { pub A, local B, internal C }
             do Test::C;
         "@);
 
@@ -3000,30 +3012,30 @@ do A:<int>;
         assure_compile_success(@"
             namespace aaa
             {
-                enum Test { private A, public B }
+                enum Test { local A, pub B }
             }
             do aaa::Test::A; do aaa::Test::B;
         "@);
 
         /* Untyped union items accept modifiers. */
         assure_compile_success(@"
-            union Test { A, private B, public C }
+            union Test { A, local B, pub C }
             do Test::A; do Test::B; do Test::C;
         "@);
         assure_compile_fail(@"
-            union Test { protected A }
+            union Test { internal A }
             do Test::A;
         "@);
 
         /* Typed union items (creator functions) accept modifiers. */
         assure_compile_success(@"
-            union Test { private A(int), public B(string) }
+            union Test { local A(int), pub B(string) }
             do Test::A(1);
             do Test::B("x");
             match (Test::A(3)) { A(n)?; _?; }
         "@);
         assure_compile_fail(@"
-            union Test { protected A(int) }
+            union Test { internal A(int) }
             do Test::A(1);
         "@);
 
@@ -3031,14 +3043,14 @@ do A:<int>;
         assure_compile_fail(@"
             namespace aaa
             {
-                protected union Test { A(int) }
+                internal union Test { A(int) }
             }
             do aaa::Test::A(1);
         "@);
         assure_compile_success(@"
             namespace aaa
             {
-                protected union Test { public A(int) }
+                internal union Test { pub A(int) }
             }
             do aaa::Test::A(1);
         "@);

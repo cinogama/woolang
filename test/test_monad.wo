@@ -3,7 +3,7 @@ import test_tool;
 
 namespace test_monad
 {
-    using State<S, A> = (S)=> (A, S)
+    type State<S, A>: (S)=> (A, S)
     {
         func ret<S, A>(x: A)
         {
@@ -33,28 +33,28 @@ namespace test_monad
 
     namespace parsermonad
     {
-        using Parser<State, R> = (State)=>option<(R, State)>
+        type Parser<State, R>: (State)=>option<(R, State)>
         {
-            public func create<State, R>(_parser: (State)=>option<(R, State)>)
+            pub func create<State, R>(_parser: (State)=>option<(R, State)>)
             {
                 return _parser as Parser<State, R>;
             }
-            public func pure<State, R>(v: R)
+            pub func pure<State, R>(v: R)
             {
                 return Parser::create(\s: State = option::value((v, s)););
             }
-            public func fail<State>()
+            pub func fail<State>()
             {
-                return Parser::create(\_/*s*/: State = option::none as option<(nothing, State)>;);
+                return Parser::create(\_/*s*/: State = option::none: option<(nothing, State)>;);
             }
 
-            public func parse<State, R>(self: Parser<State, R>, s: State)
+            pub func parse<State, R>(self: Parser<State, R>, s: State)
             {
                 return self(s)
                     ->> \r_and_state = r_and_state[0] as R;
                     ;
             }
-            public func bind<State, R, B>(self: Parser<State, R>, f: (R)=>Parser<State, B>)
+            pub func bind<State, R, B>(self: Parser<State, R>, f: (R)=>Parser<State, B>)
             {
                 return Parser::create(
                     \s: State = self(s)
@@ -62,13 +62,13 @@ namespace test_monad
                     ;
                 );
             }
-            public func map<State, R, B>(self: Parser<State, R>, f: (R)=>B)
+            pub func map<State, R, B>(self: Parser<State, R>, f: (R)=>B)
             {
                 return self
                         =>> \x = pure:<State>(f(x));
                         ;
             }
-            public func combine<State, R, B, C>(self: Parser<State, R>, p: Parser<State, B>, f: (R, B)=> C)
+            pub func combine<State, R, B, C>(self: Parser<State, R>, p: Parser<State, B>, f: (R, B)=> C)
             {
                 return self
                         =>> \a = p
@@ -77,15 +77,15 @@ namespace test_monad
                     ;
             }
 
-            public func skip<State, R, B>(self: Parser<State, R>, p: Parser<State, B>)
+            pub func skip<State, R, B>(self: Parser<State, R>, p: Parser<State, B>)
             {
                 return self->combine(p, \a, _ = a;);
             }
-            public func use<State, R, B>(self: Parser<State, R>, p: Parser<State, B>)
+            pub func use<State, R, B>(self: Parser<State, R>, p: Parser<State, B>)
             {
                 return self->combine(p, \_, b = b;);
             }
-            public func or<State, R>(self: Parser<State, R>, p: Parser<State, R>)
+            pub func or<State, R>(self: Parser<State, R>, p: Parser<State, R>)
             {
                 return Parser::create(
                     \s: State = self(s)
@@ -93,7 +93,7 @@ namespace test_monad
                     ;
                 );
             }
-            public func many<State, R>(self: Parser<State, R>)=> Parser<State, array<R>>
+            pub func many<State, R>(self: Parser<State, R>)=> Parser<State, array<R>>
             {
                 return Parser::create(
                     \s: State = self(s)
@@ -111,20 +111,20 @@ namespace test_monad
                     ;
                 );
             }
-            public func some<State, R>(self: Parser<State, R>)
+            pub func some<State, R>(self: Parser<State, R>)
             {
                 return self->combine(self->many, \x, xs = xs->inlay(0, x););
             }
-            public let id<State> = Parser::create(\s: State = s->next;);
+            pub let id<State> = Parser::create(\s: State = s->next;);
         }
 
-        using State = struct{
+        type State: struct{
             source_text: string,
             source_text_length: int,
             next_ch_index: int,
         }
         {
-            public func create(src: string)
+            pub func create(src: string)
             {
                 return State{
                     source_text = src,
@@ -132,7 +132,7 @@ namespace test_monad
                     next_ch_index = 0,
                 };
             }
-            public func next(self: State)=> option<(char, State)>
+            pub func next(self: State)=> option<(char, State)>
             {
                 if (self.next_ch_index >= self.source_text_length)
                     return option::none;

@@ -7,7 +7,7 @@ namespace test_parser_coverage
        operators that were never defined in any test.
        Covers get_operator_overload_function_name_by_token() switch cases
        at wo_lang_ast_builder.cpp:301-324. */
-    using OrdStr = string
+    type OrdStr: string
     {
         func operator - (a: OrdStr, b: OrdStr)
         {
@@ -68,12 +68,12 @@ namespace test_parser_coverage
         test_equal(n, 42);
     }
 
-    /* private access modifier on struct fields — ast_builder.cpp:844-845. */
-    using PrivHolder = struct
+    /* local access modifier on struct fields — ast_builder.cpp:844-845. */
+    type PrivHolder: struct
     {
-        public    pub_f:  int,
-        protected prot_f: int,
-        private   priv_f: int,
+        pub      pub_f:  int,
+        internal prot_f: int,
+        local    priv_f: int,
     };
 
     func test_private_field()

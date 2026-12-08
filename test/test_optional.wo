@@ -14,7 +14,7 @@ namespace test_optional
         test_assure(global_val:<string>[0] == "Helloworld");
 
         let x = option::value(233);
-        let y = option::none as option<int>;
+        let y = option::none: option<int>;
         let m = {[1] = x, [2] = y};
 
         match(m->get(1)=>>\elem = elem;)
@@ -64,12 +64,12 @@ namespace test_optional
             return result;
         }
 
-        using iterator<T> = struct{
+        type iterator<T>: struct{
             node : mut linknode<T>
         };
         namespace iterator
         {
-            public func next<T>(self: iterator<T>)
+            pub func next<T>(self: iterator<T>)
             {
                 match(self.node)
                 {
@@ -84,7 +84,7 @@ namespace test_optional
             }
         }
 
-        public func iter<T>(self: linknode<T>)
+        pub func iter<T>(self: linknode<T>)
         {
             return iterator:<T>{ node = mut self };
         }
@@ -123,7 +123,7 @@ namespace test_optional
 
         foo();
 
-        let mut gval = option::none as option<vec<string>>;
+        let mut gval = option::none: option<vec<string>>;
         gval = option::value([]mut as vec<string>);
 
         match(gval)
@@ -148,7 +148,7 @@ namespace test_optional
             none?
                 std::panic("Here should not be 'none'.");
         }
-        let c = option::none as option<string>;
+        let c = option::none: option<string>;
         let d = c->map(func(_: string){std::panic("That's should not been exec.");
                                        return "That's should not been exec.";});
         match(d)

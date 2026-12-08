@@ -153,7 +153,7 @@ namespace test_ir_coverage
         none?       test_assure(false);
         }
 
-        let boxed = option::value(Opt::some(9)) as option<Opt>;
+        let boxed = option::value(Opt::some(9)): option<Opt>;
         match(boxed)
         {
         value(inner)?

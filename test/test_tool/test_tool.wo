@@ -3,14 +3,14 @@ import pkg::std::debug;
 
 import pkg::iterator;
 
-using test_func_pair = struct{
+type test_func_pair: struct{
     name: string,
     function: ()=> void,
 };
 let test_function_set = []mut as vec<test_func_pair>;
 let mut test_success_count = 0, mut test_failed_count = 0;
 
-public func test_function(func_name:string, test_func:()=> void)
+pub func test_function(func_name:string, test_func:()=> void)
 {
     test_function_set->add(test_func_pair{
             name = func_name,
@@ -18,7 +18,7 @@ public func test_function(func_name:string, test_func:()=> void)
         });
 }
 
-public func execute_all_test()
+pub func execute_all_test()
 {
     let mut i = 0;
     while (i < test_function_set->len())
@@ -40,7 +40,7 @@ public func execute_all_test()
     }
 }
 
-private func _test_compare<T>(a: T, b :T)
+local func _test_compare<T>(a: T, b :T)
 {
     if (a is string)
         return a == b;
@@ -48,7 +48,7 @@ private func _test_compare<T>(a: T, b :T)
         return std::is_same(a, b);
 }
 
-public func print_traceback()
+pub func print_traceback()
 {
     let result = std::debug::traceback(9 + 3);
     for (let (n, t) : result->iter |> iterator::skip(3) |> iterator::enumerate |> iterator::take(8))
@@ -59,7 +59,7 @@ public func print_traceback()
         std::println("...");
 }
 
-public func test_equal<T>(a: T, b: T)
+pub func test_equal<T>(a: T, b: T)
 {
     let result = _test_compare(a, b);
 
@@ -73,7 +73,7 @@ public func test_equal<T>(a: T, b: T)
     }
 }
 
-public func test_assure(a: bool)
+pub func test_assure(a: bool)
 {
     if (a)
         test_success_count += 1;
@@ -85,4 +85,4 @@ public func test_assure(a: bool)
     }
 }
 
-public let test_assure_const<Expr: bool> = \ = test_assure(Expr);;
+pub let test_assure_const<Expr: bool> = \ = test_assure(Expr);;
