@@ -512,9 +512,8 @@ namespace wo
         lang_Macro(const wo::macro& macro_instance);
     };
 
-    // The IRv2 type of the value of a woolang type. void and nothing are VOID: there is
-    // no value.
-    woort_IRv2Type convert_lang_type_to_irv2(const lang_TypeInstance* type);
+    // The IRv2 type of the value of a woolang type. void and nothing have no value.
+    std::optional<woort_IRv2Type> convert_lang_type_to_irv2(const lang_TypeInstance* type);
 
     // The same, for the type of a place that holds a value: a parameter, a
     // variable, a static slot, a field. A place of a type that holds no value

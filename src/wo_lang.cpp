@@ -1551,7 +1551,7 @@ namespace wo
             // The first entry claims the initialization and stores 2; a later one
             // waits for that and ends up in the bad entry.
             c.once(entry_function_global_init_flag, label_bad_entry);
-            c.astore(entry_function_global_init_flag, c.const_int(2));
+            c.a_store(entry_function_global_init_flag, c.const_int(2));
         }
 
         // Pre-passir sweep (REPL only): allocate IR storage and emit
@@ -1725,8 +1725,7 @@ namespace wo
                 // value ends in every path that reaches the end (pass 1 saw to it):
                 // what is left of the block is unreachable and needs no terminator.
                 if (!eval_function->m_LANG_function_body_end_with_return_flag_for_IR
-                    && convert_lang_type_to_irv2(eval_function->m_LANG_determined_return_type.value())
-                        == WOORT_IRv2_TYPE_VOID)
+                    && !convert_lang_type_to_irv2(eval_function->m_LANG_determined_return_type.value()).has_value())
                 {
                     c.ret(nullptr);
                 }
@@ -1841,14 +1840,9 @@ namespace wo
 
         case ast::ConstantValue::Type::STRUCT:
         {
-            // A constant tuple may hold functions among its fields. The closure of
-            // an extern function or of a function of a prior eval lives in a slot
-            // that is written after finish(), too late for a constant struct: a
-            // tuple with such a field is built where it is used.
             auto& struct_data = constant.value_struct();
             std::vector<const woort_IRv2Value*> fields;
             fields.reserve(struct_data.m_count);
-            bool is_constant = true;
 
             for (size_t i = 0; i < struct_data.m_count; ++i)
             {
@@ -1856,13 +1850,10 @@ namespace wo
                 if (field == nullptr)
                     return nullptr;
 
-                is_constant = is_constant && m_ircontext.c().is_constant(field);
                 fields.push_back(field);
             }
 
-            return is_constant
-                ? m_ircontext.c().const_struct(fields)
-                : m_ircontext.c().mkstruct(fields);
+            return m_ircontext.c().const_struct(fields);
         }
 
         default:
@@ -3017,7 +3008,7 @@ namespace wo
             const woort_IRv2Value* value = c().load(c().global_at(storage.m_static_index));
 
             if (storage.m_is_pvalue_indirect)
-                value = c().loadpvalue(value, convert_lang_type_to_irv2_slot(type));
+                value = c().load_pvalue(value, convert_lang_type_to_irv2_slot(type));
 
             return value;
         }
@@ -3043,7 +3034,7 @@ namespace wo
             {
                 // The slot holds the pvalue: load it, then write through it.
                 const woort_IRv2Value* const pvalue = c().load(c().global_at(storage.m_static_index));
-                c().storepvalue(pvalue, value);
+                c().store_pvalue(pvalue, value);
             }
             else
             {
@@ -3218,20 +3209,35 @@ namespace wo
                     ? m_target_type
                     : type);
 
-        const woort_IRv2Type ir_type = convert_lang_type_to_irv2(require_type);
+        const std::optional<woort_IRv2Type> ir_type = convert_lang_type_to_irv2(require_type);
 
-        // An expression without a value (a void one) delivers nothing. The value
-        // decides, not the type: pass 1 types a union construction as `nothing`
-        // although it does carry a value.
-        const bool has_value = value != nullptr;
+        // An expression without a value (a void/nothing one) has value == nullptr.
+        // The value decides, not the type: pass 1 types a union construction as
+        // `nothing` although it does carry a value.
+        bool has_value = value != nullptr;
 
         if (has_value)
         {
-            if (ir_type != WOORT_IRv2_TYPE_VOID)
-                value = ctx.c().convert(value, ir_type);
+            if (ir_type.has_value())
+                value = ctx.c().convert(value, ir_type.value());
 
             if (m_boxed)
                 value = ctx.c().box(value);
+        }
+        else if (ir_type.has_value())
+        {
+            // A `nothing` expression assigned to a typed target still needs a
+            // never-read placeholder of the target type so SSA promotion sees
+            // the write on this path.
+            value = ctx.c().never_read_value(ir_type.value());
+            if (m_boxed)
+                value = ctx.c().box(value);
+            has_value = true;
+        }
+        else if (m_boxed)
+        {
+            value = ctx.c().never_read_value(WOORT_IRv2_TYPE_DYN);
+            has_value = true;
         }
 
         if (m_request == Request::ASSIGN_TO_TARGET)
@@ -3309,7 +3315,7 @@ namespace wo
 
             c.store(
                 c.global_at(instance->m_IR_storage.value().m_static_index),
-                c.mkpvalue(init_value));
+                c.mk_pvalue(init_value));
         }
         else
             m_ircontext.pop_eval_result();

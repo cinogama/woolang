@@ -122,8 +122,9 @@ namespace wo
         std::unordered_map<woort_IRv2Function*, woort_IRv2Block*> m_entry_blocks;
 
         // What each function returns: a block that cannot continue ends with
-        // a return, which has to carry a value of that type.
-        std::unordered_map<woort_IRv2Function*, woort_IRv2Type> m_return_types;
+        // a return, which has to carry a value of that type when present.
+        std::unordered_map<const woort_IRv2Function*, std::optional<woort_IRv2Type>> m_return_types;
+        std::unordered_map<const woort_IRv2Native*, bool> m_native_returns_value;
 
         // Script functions: one IRv2 function per AstValueFunction and compile.
         std::unordered_map<ast::AstValueFunction*, woort_IRv2Function*>
@@ -137,26 +138,6 @@ namespace wo
         // The declared type of every variable: a value stored into it takes that type.
         std::unordered_map<const woort_IRv2Variable*, woort_IRv2Type> m_variable_types;
 
-        // Constant pool slots the caller fills after finish().
-        struct RawSlot
-        {
-            enum class Kind
-            {
-                NATIVE,             // set_const_extern_function: a native call target
-                EXTERN_CLOSURE,     // set_const_extern_closure: an extern function used as a value
-                PRIOR_FUNCTION,     // set_const_script_closure: a script function of a prior REPL eval
-            };
-
-            Kind m_kind = Kind::NATIVE;
-            woort_IRConstantIndex m_index = 0;
-            woort_NativeFunction m_native = nullptr;
-            std::string m_library_name;
-            std::string m_symbol_name;
-            const woort_Bytecode* m_address = nullptr;
-        };
-
-        std::vector<RawSlot> m_raw_slots;
-
         // The values handed out by the const_* functions, so that boxing one
         // stays a constant.
         std::unordered_set<const woort_IRv2Value*> m_constants;
@@ -164,12 +145,6 @@ namespace wo
         // The spreads built so far: a spread has no type of its own, which is
         // what tells a value list that a value stands for several.
         std::unordered_set<const woort_IRv2Value*> m_spreads;
-        std::unordered_map<woort_NativeFunction, woort_IRConstantIndex>
-            m_native_slots;
-        std::unordered_map<woort_NativeFunction, woort_IRConstantIndex>
-            m_extern_closure_slots;
-        std::unordered_map<const woort_Bytecode*, woort_IRConstantIndex>
-            m_prior_function_slots;
 
         // Loaded extern library handles for lifecycle binding to CodeEnv
         std::unordered_set<woort_Dylib*> m_loaded_extern_libs;
@@ -198,23 +173,10 @@ namespace wo
             bool jump_if_true,
             IRLabel* target);
 
-        /* OPTIONAL */ const woort_IRv2Value* _const_raw(woort_IRConstantIndex index, woort_IRv2Type type);
-
-        // The values of a list without the empty entries. False when a value is
-        // neither typed nor a spread, which is a mistake of the caller: the
-        // compiler is abandoned then.
+        // The values of a list without the empty entries.
         bool _collect(
             std::vector<const woort_IRv2Value*>& out,
             const std::vector<const woort_IRv2Value*>& values);
-
-        // Reserves a constant pool slot of the given kind. Abandons on out-of-memory.
-        bool _add_raw_slot(
-            RawSlot::Kind kind,
-            woort_NativeFunction function,
-            const char* library_name,
-            const char* symbol_name,
-            const woort_Bytecode* address,
-            woort_IRConstantIndex& out_index);
 
     public:
         IRCompiler();
@@ -234,7 +196,7 @@ namespace wo
             const std::vector<woort_IRv2Type>& param_types,
             bool variadic,
             const std::vector<woort_IRv2Type>& captured_types,
-            woort_IRv2Type return_type);
+            std::optional<woort_IRv2Type> return_type);
 
         // The IRv2 function built for a script function; null if there is none in
         // this compile.
@@ -257,50 +219,46 @@ namespace wo
         /* ========== Types ========== */
 
         // Presents a value as a value of another type. Only conversions that
-        // cost nothing are done (INT, HANDLE, BOOL and NIL among each other, to
-        // INT or HANDLE); otherwise the value is returned as it is and a type
-        // that really does not fit is reported by the assertions of IRv2.
+        // cost nothing are done (BOOL to INT, and NIL from `nothing` expressions
+        // to an unread value of the target type); otherwise the value is returned
+        // as it is and a mismatch is reported by the assertions of IRv2.
         /* OPTIONAL */ const woort_IRv2Value* convert(
             const woort_IRv2Value* value,
             woort_IRv2Type type);
 
-        // Boxes a value: BOXDYN for the integer family and REAL, a free change
+        // Boxes a value: BOXDYN for INT, REAL and BOOL, a free change
         // of type for everything else. A constant is boxed as a constant.
         /* OPTIONAL */ const woort_IRv2Value* box(const woort_IRv2Value* value);
 
         /* ========== Constants ========== */
 
         /* OPTIONAL */ const woort_IRv2Value* const_int(woort_Int value);
-        /* OPTIONAL */ const woort_IRv2Value* const_handle(woort_Handle value);
         /* OPTIONAL */ const woort_IRv2Value* const_real(woort_Real value);
         /* OPTIONAL */ const woort_IRv2Value* const_bool(bool value);
         /* OPTIONAL */ const woort_IRv2Value* const_nil();
         /* OPTIONAL */ const woort_IRv2Value* const_string(std::string_view utf8);
 
-        // The boxed form of an integer family, REAL or NIL constant. box() for
-        // the others.
+        // The boxed form of a constant.
         /* OPTIONAL */ const woort_IRv2Value* const_box(const woort_IRv2Value* value);
 
         // A NIL, BOOL, INTEGER, HANDLE, REAL or PSTRING constant. For a function
-        // see extern_closure(), prior_function() and mkclosure(); LangContext
+        // see extern_closure(), prior_function() and mk_closure(); LangContext
         // builds a struct constant from its fields with const_struct().
         /* OPTIONAL */ const woort_IRv2Value* const_value(const ast::ConstantValue& constant);
 
         // A STRUCT constant: fields[i] is field i. Every field has to be a
-        // constant of this compiler (is_constant()): a slot of add_constant()
-        // is written after finish(), when the struct has been built already.
+        // constant of this compiler (is_constant()).
         /* OPTIONAL */ const woort_IRv2Value* const_struct(const std::vector<const woort_IRv2Value*>& fields);
 
-        // Whether the value came out of a const_* function, const_struct() and
-        // const_closure() included. A value bound to a slot of add_constant()
-        // did not.
+        // Whether the value came out of a const_* function, const_struct(),
+        // const_closure(), extern_closure() and prior_function() included.
         bool is_constant(const woort_IRv2Value* value) const;
 
         // A native function as a call target. library_name / symbol_name let a
         // saved binary resolve it again by name; both may be null.
         /* OPTIONAL */ woort_IRv2Native* native(
             woort_NativeFunction function,
-            woort_IRv2Type return_type,
+            std::optional<woort_IRv2Type> return_type,
             /* OPTIONAL */ const char* library_name,
             /* OPTIONAL */ const char* symbol_name);
 
@@ -346,9 +304,9 @@ namespace wo
         bool store_var(const woort_IRv2Variable* v, const woort_IRv2Value* value);
 
         /* --- PValue (mutable pointer-box) --- */
-        /* OPTIONAL */ const woort_IRv2Value* mkpvalue(const woort_IRv2Value* src);
-        /* OPTIONAL */ const woort_IRv2Value* loadpvalue(const woort_IRv2Value* ptr, woort_IRv2Type type);
-        bool storepvalue(const woort_IRv2Value* ptr, const woort_IRv2Value* src);
+        /* OPTIONAL */ const woort_IRv2Value* mk_pvalue(const woort_IRv2Value* src);
+        /* OPTIONAL */ const woort_IRv2Value* load_pvalue(const woort_IRv2Value* ptr, woort_IRv2Type type);
+        bool store_pvalue(const woort_IRv2Value* ptr, const woort_IRv2Value* src);
 
         /* --- Arithmetic --- */
         /* OPTIONAL */ const woort_IRv2Value* add(const woort_IRv2Value* a, const woort_IRv2Value* b);
@@ -374,44 +332,53 @@ namespace wo
         bool assert_type(const woort_IRv2Value* src, woort_IRv2Type type);
 
         /* --- Index --- */
-        // container: a VEC, MAP, STRUCT or STRING value; the index of a STRUCT
-        // must be a constant. type is the type of the value read: an element is
-        // unboxed when that is INT, HANDLE, REAL or BOOL, and is read as its box
-        // otherwise.
-        /* OPTIONAL */ const woort_IRv2Value* get(
-            woort_IRv2Type type,
-            const woort_IRv2Value* container,
+        /* OPTIONAL */ const woort_IRv2Value* index_vec(
+            const woort_IRv2Value* vec,
+            const woort_IRv2Value* index,
+            woort_IRv2Type value_type);
+        /* OPTIONAL */ const woort_IRv2Value* index_map(
+            const woort_IRv2Value* map,
+            const woort_IRv2Value* key,
+            woort_IRv2Type value_type);
+        /* OPTIONAL */ const woort_IRv2Value* index_string(
+            const woort_IRv2Value* str,
             const woort_IRv2Value* index);
+        /* OPTIONAL */ const woort_IRv2Value* index_struct(
+            const woort_IRv2Value* structure,
+            uint32_t field,
+            woort_IRv2Type type);
 
-        // Overwrites an element, a value under a key or a field. The key of a
-        // MAP must exist; set_or_insert() adds it.
-        bool set(const woort_IRv2Value* c, const woort_IRv2Value* idx, const woort_IRv2Value* val);
-        bool set_or_insert(const woort_IRv2Value* c, const woort_IRv2Value* idx, const woort_IRv2Value* val);
+        bool set_vec(const woort_IRv2Value* vec, const woort_IRv2Value* index, const woort_IRv2Value* val);
+        bool set_map(const woort_IRv2Value* map, const woort_IRv2Value* key, const woort_IRv2Value* val);
+        bool set_or_insert_map(const woort_IRv2Value* map, const woort_IRv2Value* key, const woort_IRv2Value* val);
+        bool set_struct(const woort_IRv2Value* structure, uint32_t field, const woort_IRv2Value* val);
 
         /* --- Spread --- */
         // The first count elements of a vector, as separate values. count is at
         // most 255. boxed: pass every element as its DYN box.
         /* OPTIONAL */ const woort_IRv2Value* spread(const woort_IRv2Value* vector, uint32_t count, bool boxed);
 
-        // All the elements of a vector: the first fixed_count ones unboxed, the
-        // rest boxed. Only valid as the last item of an argument list.
-        /* OPTIONAL */ const woort_IRv2Value* spread_rest(const woort_IRv2Value* vector, uint32_t fixed_count);
+        // All the elements of a vector: with boxed=false the first fixed_count ones
+        // unboxed and the rest boxed; with boxed=true all elements stay boxed.
+        // Only valid as the last item of an argument list.
+        /* OPTIONAL */ const woort_IRv2Value* spread_rest(const woort_IRv2Value* vector, uint32_t fixed_count, bool boxed);
 
-        // The fields of a struct as separate values: field i is passed with type field_types[i].
+        // The fields of a struct as separate values according to field_modes.
         /* OPTIONAL */ const woort_IRv2Value* spread_struct(
             const woort_IRv2Value* structure,
-            const std::vector<woort_IRv2Type>& field_types);
+            const std::vector<woort_IRv2SpreadFieldMode>& field_modes);
+        bool is_spread(const woort_IRv2Value* value) const;
 
         /* --- Containers --- */
         // Elements and keys are boxed by the lowering; a null entry is skipped.
-        /* OPTIONAL */ const woort_IRv2Value* mkvec(const std::vector<const woort_IRv2Value*>& elements);
+        /* OPTIONAL */ const woort_IRv2Value* mk_vec(const std::vector<const woort_IRv2Value*>& elements);
 
         // items: keys and values one after the other, k0, v0, k1, v1, ...
-        /* OPTIONAL */ const woort_IRv2Value* mkmap(const std::vector<const woort_IRv2Value*>& items);
+        /* OPTIONAL */ const woort_IRv2Value* mk_map(const std::vector<const woort_IRv2Value*>& items);
 
         // fields[i] is field i, stored as given.
-        /* OPTIONAL */ const woort_IRv2Value* mkstruct(const std::vector<const woort_IRv2Value*>& fields);
-        /* OPTIONAL */ const woort_IRv2Value* mkunion(const woort_IRv2Value* payload, uint32_t union_id);
+        /* OPTIONAL */ const woort_IRv2Value* mk_struct(const std::vector<const woort_IRv2Value*>& fields);
+        /* OPTIONAL */ const woort_IRv2Value* mk_union(const woort_IRv2Value* payload, uint32_t union_id);
 
         /* --- Function Calls --- */
         // Calls a script function of this compile. The count argument of a
@@ -426,7 +393,7 @@ namespace wo
         // do not pass one then.
         /* OPTIONAL */ const woort_IRv2Value* call_value(
             const woort_IRv2Value* func_val,
-            woort_IRv2Type result_type,
+            std::optional<woort_IRv2Type> result_type,
             const std::vector<const woort_IRv2Value*>& args);
 
         // Calls a native function. The arguments are passed as they are.
@@ -435,10 +402,10 @@ namespace wo
             const std::vector<const woort_IRv2Value*>& args);
 
         // Collects the extra arguments of the current (variadic) function into a vector.
-        /* OPTIONAL */ const woort_IRv2Value* packargs();
+        /* OPTIONAL */ const woort_IRv2Value* pack_args();
 
         // captures[i] is what capture(i) yields inside the function.
-        /* OPTIONAL */ const woort_IRv2Value* mkclosure(
+        /* OPTIONAL */ const woort_IRv2Value* mk_closure(
             const woort_IRv2Function* function,
             const std::vector<const woort_IRv2Value*>& captures);
 
@@ -446,8 +413,8 @@ namespace wo
         /* OPTIONAL */ const woort_IRv2Value* const_closure(const woort_IRv2Function* function);
 
         /* --- Atomic --- */
-        bool astore(const woort_IRv2Global* g, const woort_IRv2Value* src);
-        /* OPTIONAL */ const woort_IRv2Value* aload(const woort_IRv2Global* g);
+        bool a_store(const woort_IRv2Global* g, const woort_IRv2Value* src);
+        /* OPTIONAL */ const woort_IRv2Value* a_load(const woort_IRv2Global* g);
         bool cas(const woort_IRv2Global* g, const woort_IRv2Value* expected, const woort_IRv2Value* desired);
 
         /*
@@ -480,18 +447,16 @@ namespace wo
             IRLabel* target);
 
         /* --- Return --- */
-        // A value of the given type for a return that is never reached: a
-        // constant wherever that is free, otherwise nil cast at run time. For
-        // a type that is no value (VOID) there is none.
+        // A value of the given type for a return that is never reached.
         /* OPTIONAL */ const woort_IRv2Value* never_read_value(woort_IRv2Type type);
 
-        // value has the return type of the function, and is null when that is
-        // VOID. Does nothing when the current block already ended.
+        // value has the return type of the function, and is null when the
+        // function returns nothing. Does nothing when the current block already ended.
         void ret(/* OPTIONAL */ const woort_IRv2Value* val);
 
         /* --- Debug --- */
         void nop();
-        void debugtrap();
+        void debug_trap();
 
         // Aborts the program with the message. Nothing runs after it, so the
         // current block ends here: the panic is followed by a return of a value
