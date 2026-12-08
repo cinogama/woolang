@@ -571,8 +571,8 @@ namespace wo
             // The pdinode used for generate debug info.
             std::optional<ast::AstBase*> m_pdi_node;
 
-            // When processing box request, use this type instead of fact type.
-            std::optional<const lang_TypeInstance*> m_treat_as_type;
+            // Expected type for GET_RESULT / boxed requests.
+            std::optional<lang_TypeInstance*> m_treat_as_type;
 
             bool is_ignored() const noexcept
             {
@@ -628,17 +628,24 @@ namespace wo
             const lang_ValueInstance::Storage& target,
             lang_TypeInstance* type,
             const std::optional<ast::AstBase*>& pdinode);
-        void begin_eval_readonly();
+        void begin_eval_readonly(lang_TypeInstance* expect_type);
 
         // The result is wanted as a DYN value.
         void begin_eval_readonly_box();
 
         void eval_and_ignore();
         void eval_for_upper();
+        void eval_for_upper_as_type(lang_TypeInstance* expect_type);
         void eval_for_upper_box();
         void cleanup_for_eval_upper();
 
-        void do_eval_if_not_ignore(void(BytecodeGenerateContext::* method)());
+        void begin_eval_readonly_if_not_ignore(lang_TypeInstance* expect_type);
+
+        const EvalResult& current_eval_request() const noexcept
+        {
+            wo_assert(!m_eval_result_storage_target.empty());
+            return m_eval_result_storage_target.top();
+        }
 
         void begin_loop_while(ast::AstWhile* ast);
         void begin_loop_for(ast::AstFor* ast);

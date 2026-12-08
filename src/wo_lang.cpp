@@ -3108,10 +3108,13 @@ namespace wo
 
         m_eval_result_storage_target.push(std::move(r));
     }
-    void BytecodeGenerateContext::begin_eval_readonly()
+    void BytecodeGenerateContext::begin_eval_readonly(lang_TypeInstance* expect_type)
     {
-        m_eval_result_storage_target.push(
-            _make_eval_request(EvalResult::Request::GET_RESULT));
+        wo_assert(expect_type != nullptr);
+
+        EvalResult r = _make_eval_request(EvalResult::Request::GET_RESULT);
+        r.m_treat_as_type = expect_type;
+        m_eval_result_storage_target.push(std::move(r));
     }
     void BytecodeGenerateContext::begin_eval_readonly_box()
     {
@@ -3132,13 +3135,29 @@ namespace wo
         // Make a duplicated eval request (For FAILED recover).
         m_eval_result_storage_target.push(m_eval_result_storage_target.top());
     }
+    void BytecodeGenerateContext::eval_for_upper_as_type(lang_TypeInstance* expect_type)
+    {
+        wo_assert(!m_eval_result_storage_target.empty());
+        wo_assert(expect_type != nullptr);
+
+        EvalResult dup_eval_request = m_eval_result_storage_target.top();
+        if (!dup_eval_request.m_treat_as_type.has_value()
+            && convert_lang_type_to_irv2(expect_type).has_value())
+        {
+            dup_eval_request.m_treat_as_type = expect_type;
+        }
+        m_eval_result_storage_target.push(std::move(dup_eval_request));
+    }
     void BytecodeGenerateContext::eval_for_upper_box()
     {
         wo_assert(!m_eval_result_storage_target.empty());
 
         // Make a duplicated eval request (For FAILED recover).
+        // Boxing produces DYN from the inner expression's own type, so any
+        // outer type expectation (e.g. `dynamic`) no longer applies to the inner value.
         EvalResult dup_eval_request = m_eval_result_storage_target.top();
         dup_eval_request.m_boxed = true;
+        dup_eval_request.m_treat_as_type.reset();
         m_eval_result_storage_target.push(std::move(dup_eval_request));
     }
     void BytecodeGenerateContext::cleanup_for_eval_upper()
@@ -3146,22 +3165,12 @@ namespace wo
         m_eval_result_storage_target.pop();
     }
 
-    void BytecodeGenerateContext::do_eval_if_not_ignore(void(BytecodeGenerateContext::* method)())
+    void BytecodeGenerateContext::begin_eval_readonly_if_not_ignore(lang_TypeInstance* expect_type)
     {
         if (is_eval_result_just_ignored())
             eval_and_ignore();
         else
-        {
-#ifndef NDEBUG
-            size_t current_request_count = m_eval_result_storage_target.size();
-#endif
-            (this->*method)();
-#ifndef NDEBUG
-            // NOTE: Cannot `eval_for_upper` in eval_sth_if_not_ignore.
-            //  You can invoke `eval_for_upper` directly, it has same check effect.
-            wo_assert(m_eval_result_storage_target.size() == current_request_count + 1);
-#endif
-        }
+            begin_eval_readonly(expect_type);
     }
 
     void BytecodeGenerateContext::failed_eval_result() noexcept
@@ -3200,23 +3209,18 @@ namespace wo
         const lang_TypeInstance* type) noexcept
     {
         /*
-            The type the result is presented as: the one the upper level asked to
-            treat it as, else the one of the assignment target, else the one of the value.
+            The type the result is presented as:
+            - ASSIGN_TO_TARGET without boxing writes directly to m_target_type.
+            - Otherwise m_treat_as_type (explicit consumer expectation) or type.
         */
         const lang_TypeInstance* const require_type =
-            m_treat_as_type.value_or(
-                m_request == Request::ASSIGN_TO_TARGET && m_target_type != nullptr
-                    ? m_target_type
-                    : type);
+            m_request == Request::ASSIGN_TO_TARGET && !m_boxed
+                ? m_target_type
+                : (m_treat_as_type.has_value() ? m_treat_as_type.value() : type);
 
         const std::optional<woort_IRv2Type> ir_type = convert_lang_type_to_irv2(require_type);
 
-        // An expression without a value (a void/nothing one) has value == nullptr.
-        // The value decides, not the type: pass 1 types a union construction as
-        // `nothing` although it does carry a value.
-        bool has_value = value != nullptr;
-
-        if (has_value)
+        if (value != nullptr)
         {
             if (ir_type.has_value())
                 value = ctx.c().convert(value, ir_type.value());
@@ -3224,34 +3228,39 @@ namespace wo
             if (m_boxed)
                 value = ctx.c().box(value);
         }
-        else if (ir_type.has_value())
+        else
         {
-            // A `nothing` expression assigned to a typed target still needs a
-            // never-read placeholder of the target type so SSA promotion sees
-            // the write on this path.
-            value = ctx.c().never_read_value(ir_type.value());
+            const bool is_void =
+                type->get_determined_type().value()->m_base_type
+                == lang_TypeInstance::DeterminedType::VOID;
+
             if (m_boxed)
-                value = ctx.c().box(value);
-            has_value = true;
-        }
-        else if (m_boxed)
-        {
-            value = ctx.c().never_read_value(WOORT_IRv2_TYPE_DYN);
-            has_value = true;
+            {
+                value = is_void
+                    ? ctx.c().box(ctx.c().const_nil())
+                    : ctx.c().never_read_value(WOORT_IRv2_TYPE_DYN);
+            }
+            else if (ir_type.has_value())
+            {
+                wo_assert(!is_void);
+                value = ctx.c().never_read_value(ir_type.value());
+            }
+            else
+            {
+                value = is_void
+                    ? ctx.c().const_nil()
+                    : ctx.c().never_read_value(WOORT_IRv2_TYPE_NIL);
+            }
         }
 
         if (m_request == Request::ASSIGN_TO_TARGET)
         {
-            if (has_value)
-            {
-                ctx.store_storage(m_target, value);
-                m_values.assign(1, value);
-            }
+            ctx.store_storage(m_target, value);
+            m_values.assign(1, value);
             return;
         }
 
-        // What an expression without a value hands out is junk, and junk is nil.
-        m_values.assign(1, has_value ? value : ctx.c().const_nil());
+        m_values.assign(1, value);
     }
 
     void BytecodeGenerateContext::EvalResult::deliver_values(
@@ -3288,7 +3297,7 @@ namespace wo
             if (use_pvalue)
             {
                 // There is no box to assign to yet: end_variable_init() creates it around the value.
-                m_ircontext.begin_eval_readonly();
+                m_ircontext.begin_eval_readonly(type);
                 return true;
             }
 
