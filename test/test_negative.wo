@@ -1,7 +1,7 @@
 import pkg::std;
 import pkg::dumpling;
 import pkg::buffer;
-import smoke_v116_tool;
+import test_tool;
 
 /* Negative/regression tests for the 1.16 changes, compiled on the fly
    through dumpling so that expected compile failures can be asserted:
@@ -23,14 +23,14 @@ import smoke_v116_tool;
 
    Cross-file cases use a virtual file registered with dumpling. */
 
-namespace smoke_v116_negative
+namespace test_negative
 {
-    let decl_vpath = "smoke_v116_neg/decl.wo";
+    let decl_vpath = "test_negative/decl.wo";
 
     func compile(source: string)=> bool
     {
         let r = dumpling::Program::create(
-            "smoke_v116_neg_tmp.wo", source as buffer, false);
+            "test_negative_tmp.wo", source as buffer, false);
 
         match (r)
         {
@@ -43,7 +43,7 @@ namespace smoke_v116_negative
 
     func compile_cross(source: string)=> bool
     {
-        return compile(F"import smoke_v116_neg::decl;\n{source}");
+        return compile(F"import test_negative::decl;\n{source}");
     }
 
     func expect_ok(name: string, source: string)
@@ -180,18 +180,18 @@ namespace smoke_v116_negative
         // A non-local symbol in one file conflicts with a local symbol
         // of the same name declared by another file in the same scope.
         do dumpling::VFile::register(
-            "smoke_v116_neg/clash_pub.wo",
+            "test_negative/clash_pub.wo",
             @"namespace clash_a { pub let shared = 1; }"@ as buffer,
             false);
 
         do dumpling::VFile::register(
-            "smoke_v116_neg/clash_local.wo",
+            "test_negative/clash_local.wo",
             @"namespace clash_b { let shared = 1; }"@ as buffer,
             false);
 
         // Two files may declare the very same local names.
         do dumpling::VFile::register(
-            "smoke_v116_neg/loc1.wo",
+            "test_negative/loc1.wo",
             @"namespace loc_ok
               {
                   let per_file = 1;
@@ -200,7 +200,7 @@ namespace smoke_v116_negative
             false);
 
         do dumpling::VFile::register(
-            "smoke_v116_neg/loc2.wo",
+            "test_negative/loc2.wo",
             @"namespace loc_ok
               {
                   let per_file = 2;
@@ -210,12 +210,12 @@ namespace smoke_v116_negative
 
         // Two non-local symbols with the same name still conflict.
         do dumpling::VFile::register(
-            "smoke_v116_neg/pub1.wo",
+            "test_negative/pub1.wo",
             @"pub let same_pub = 1;"@ as buffer,
             false);
 
         do dumpling::VFile::register(
-            "smoke_v116_neg/pub2.wo",
+            "test_negative/pub2.wo",
             @"pub let same_pub = 2;"@ as buffer,
             false);
     }
@@ -423,24 +423,24 @@ namespace smoke_v116_negative
         // Non-local vs local with the same name: always a conflict,
         // regardless of which file declares which.
         expect_fail("pub in imported file vs local here", @"
-            import smoke_v116_neg::clash_pub;
+            import test_negative::clash_pub;
             namespace clash_a { let shared = 2; }
         "@);
         expect_fail("local in imported file vs pub here", @"
-            import smoke_v116_neg::clash_local;
+            import test_negative::clash_local;
             namespace clash_b { pub let shared = 2; }
         "@);
 
         // The same local names in two different files coexist.
         expect_ok("same local names in two files", @"
-            import smoke_v116_neg::loc1;
-            import smoke_v116_neg::loc2;
+            import test_negative::loc1;
+            import test_negative::loc2;
         "@);
 
         // Two pub symbols with the same name still conflict.
         expect_fail("same pub name in two files", @"
-            import smoke_v116_neg::pub1;
-            import smoke_v116_neg::pub2;
+            import test_negative::pub1;
+            import test_negative::pub2;
         "@);
     }
 
@@ -673,4 +673,4 @@ namespace smoke_v116_negative
     }
 }
 
-test_function("smoke_v116_negative.main", smoke_v116_negative::main);
+test_function("test_negative.main", test_negative::main);

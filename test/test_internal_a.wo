@@ -1,11 +1,11 @@
 import pkg::std;
-import smoke_v116_tool;
+import test_tool;
 
 /* `internal` access (dev_1.16): visible inside the declaring
    namespace and its sub-namespaces, but not outside. This file
-   declares the symbols; smoke_v116_internal_b.wo uses them. */
+   declares the symbols; test_internal_b.wo uses them. */
 
-namespace smoke_v116_internal
+namespace test_internal
 {
     internal func helper()=> int
     {

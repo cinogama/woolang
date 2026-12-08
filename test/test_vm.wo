@@ -35,27 +35,27 @@ namespace test_vm
             }
             "@
             );
-        return vmm->unsafe::load_extern:<(()=>string)=>void>("main")->unwrap;
+        return (vmm->unsafe::load_extern:<()=> (()=>string)=>void>("main")->unwrap)();
     }
     
     func main()
     {
         let wraped_func_a = farcall_wrap_test();
         let wraped_func_b = farcall_wrap_test();
+        let farcall_invocations = std::mutable::create(0);
         let th = thread::create(
             func()
             {
                 let mut x = "This is";
-                wraped_func_a(\=x;);
-                wraped_func_b(\=x;);
+                wraped_func_a(func(){ farcall_invocations->set(farcall_invocations->get() + 1); return x; });
+                wraped_func_b(func(){ farcall_invocations->set(farcall_invocations->get() + 1); return x; });
                 x += " a test";
                 std::sleep(40.);
                 x += " for farcall::wrap";
-                wraped_func_a(\=x;);
-                wraped_func_b(\=x;);
+                wraped_func_a(func(){ farcall_invocations->set(farcall_invocations->get() + 1); return x; });
+                wraped_func_b(func(){ farcall_invocations->set(farcall_invocations->get() + 1); return x; });
             }
         );
-        defer do th->wait;
         
         do load_and_create_vmm(
             @"
@@ -92,7 +92,11 @@ namespace test_vm
                 "@
                 );
         }
+
+        do th->wait;
+        test_equal(i, 1000);
+        test_equal(farcall_invocations->get(), 4);
     }
 }
 
-test_function("test_vm.main", test_vm::main);
+test_function_tagged("test_vm.main", ["stress", "slow", "vm"], test_vm::main);

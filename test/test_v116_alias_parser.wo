@@ -1,0 +1,359 @@
+import pkg::std;
+import pkg::math;
+import pkg::std::macro;
+
+import test_tool;
+
+namespace test_v116_alias_parser
+{
+    // -------------------------------------------------------------------------
+    // 1. Value alias & template deduction corners
+    // -------------------------------------------------------------------------
+    func identity_fn<T>(x: T)=> T { return x; }
+
+    alias mid_identity = identity_fn;
+    alias pick_identity<T> = mid_identity;
+
+    type Meter: pub int
+    {
+        pub func scale_impl(self: Meter, k: int)=> int
+        {
+            return (self as int) * k;
+        }
+        pub alias scale = scale_impl;
+    }
+
+    enum Level
+    {
+        Lo = 10,
+        Hi = 20,
+    }
+
+    alias some_of = option::value;
+    alias none_of = option::none;
+    alias level_hi = Level::Hi;
+    alias abs_fn = math::abs;
+
+    let BASE_CONST = 17;
+    alias ALIAS_CONST = BASE_CONST;
+
+    func read_const<N: int>()=> int { return N; }
+
+    func tpl_body_with_alias<T>(v: T)=> T
+    {
+        alias id_ref = identity_fn;
+        return id_ref(v);
+    }
+
+    func add_ten(x: int)=> int { return x + 10; }
+    alias add_ten_alias = add_ten;
+
+    func test_value_alias_corners()
+    {
+        // Template value alias -> non-template value alias -> generic function
+        test::expect_eq(pick_identity:<int>(42), 42);
+        test::expect_eq(pick_identity:<string>("ok"), "ok");
+
+        // Method call `->` and pipe `|>` / `<|` targeting value aliases
+        let m = 6 as Meter;
+        test::expect_eq(m->scale(7), 42);
+        test::expect_eq(5 |> add_ten_alias, 15);
+        test::expect_eq(add_ten_alias <| 8, 18);
+
+        // Alias to union constructors, enum items, extern functions
+        let opt_v = some_of(99);
+        test::expect_eq(opt_v->unwrap, 99);
+        let opt_n = none_of: option<int>;
+        test::expect_none(opt_n, "none_of alias");
+        test::expect_eq(level_hi as int, 20);
+        test::expect_eq(abs_fn(-123), 123);
+
+        // Value alias to compile-time constant used as const template argument
+        test::expect_eq(read_const:<{ALIAS_CONST}>(), 17);
+
+        // Function-local `mut` variable aliased directly & mutable cell aliased into closure
+        let mut local_n = 1;
+        alias local_n_ref = local_n;
+        local_n_ref += 9;
+        test::expect_eq(local_n, 10);
+
+        let counter = std::mutable::create(1);
+        alias counter_ref = counter;
+        let bump = func(d: int)=> int
+        {
+            counter_ref->set(counter_ref->get() + d);
+            return counter_ref->get();
+        };
+        test::expect_eq(bump(5), 6);
+        test::expect_eq(counter->get(), 6);
+        counter->set(10);
+        test::expect_eq(bump(2), 12);
+
+        // Value alias inside a template function body
+        test::expect_eq(tpl_body_with_alias(321), 321);
+        test::expect_eq(tpl_body_with_alias("tpl"), "tpl");
+
+        // Cross-file internal value alias & pub template value alias over local target
+        let alias_vf = ("test_v116_ap/va_decl.wo", @"
+            namespace vamod
+            {
+                local func secret_double(x: int)=> int { return x * 2; }
+                local func secret_id<T>(x: T)=> T { return x; }
+
+                internal alias int_dbl = secret_double;
+                pub alias pub_tpl_id<T> = secret_id;
+            }
+        "@);
+
+        test::expect_cross_compile_ok("cross_file_pub_tpl_alias_over_local_ok", [alias_vf],
+            "test_v116_ap/va_ok1.wo",
+            @"
+                import pkg::std;
+                import test_v116_ap::va_decl;
+                assert(vamod::pub_tpl_id:<int>(11) == 11);
+            "@);
+
+        test::expect_cross_compile_ok("cross_file_internal_alias_in_ns_ok", [alias_vf],
+            "test_v116_ap/va_ok2.wo",
+            @"
+                import pkg::std;
+                import test_v116_ap::va_decl;
+                namespace vamod
+                {
+                    assert(int_dbl(21) == 42);
+                }
+            "@);
+
+        test::expect_cross_compile_fail("cross_file_internal_alias_outside_fail", [alias_vf],
+            "test_v116_ap/va_fail1.wo",
+            @"
+                import test_v116_ap::va_decl;
+                do vamod::int_dbl(1);
+            "@);
+
+        // 2-node and 3-node cyclic alias chains rejected
+        test::expect_compile_fail("alias_cycle_2node",
+            @"
+                alias a = b;
+                alias b = a;
+                do a;
+            "@);
+
+        test::expect_compile_fail("alias_cycle_3node",
+            @"
+                alias a = b;
+                alias b = c;
+                alias c = a;
+                do a;
+            "@);
+
+        // Duplicate name across type space and value space rejected
+        test::expect_compile_fail("type_and_value_alias_name_collision",
+            @"
+                func helper()=> int { return 1; }
+                type Clash: int;
+                alias Clash = helper;
+            "@);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. byacc LALR(1) parser boundaries & macro interaction
+    // -------------------------------------------------------------------------
+    #macro CHECK_TYPEMARK_AND_EMIT
+    {
+        if (lexer->next_token[0] != std::token_type::l_typemark)
+        {
+            lexer->error("expected l_typemark token");
+            return "";
+        }
+
+        return @"
+            pub type MacroGenType: pub struct{ pub x: int };
+            local func _macro_secret()=> int { return 88; }
+            pub alias macro_exposed = _macro_secret;
+        "@;
+    }
+
+    CHECK_TYPEMARK_AND_EMIT! :
+
+    func _return_empty_map()=> dict<int, int>
+    {
+        return {};
+    }
+
+    func test_lalr1_parser_and_macro_boundaries()
+    {
+        // Macro verified l_typemark and expanded into 1.16 declarations
+        let mg = MacroGenType{ x = 55 };
+        test::expect_eq(mg.x, 55);
+        test::expect_eq(macro_exposed(), 88);
+
+        // Empty `{}` in statement position is an empty block; `({})` is empty map expression
+        {}
+        let empty_m1 = ({}) as dict<int, int>;
+        test::expect_eq(empty_m1->len(), 0);
+        let empty_m2 = {} as dict<string, int>;
+        test::expect_eq(empty_m2->len(), 0);
+        test::expect_eq(_return_empty_map()->len(), 0);
+
+        // Tuple & variadic function parameter trailing comma rules:
+        // `(int,)`, `(int, string,)`, `(int, ...)=> void` ok; `(int, ...,)=> void` fail
+        test::expect_compile_ok("tuple_trailing_comma_valid",
+            @"
+                alias T1: (int,);
+                alias T2: (int, string,);
+                alias FVar: (int, ...)=> void;
+                func f(cb: FVar) { do cb; }
+                let x = (1,): T1;
+                let y = (1, "a",): T2;
+                do f;
+                do x;
+                do y;
+            "@);
+
+        test::expect_compile_fail("tuple_variadic_trailing_comma_rejected",
+            @"
+                alias FBad: (int, ...,)=> void;
+                do FBad;
+            "@);
+
+        // Multi-error statement recovery (`error T_l_semicolon`)
+        test::expect_compile_fail("multi_error_statement_recovery",
+            @"
+                let a = + ;
+                let ok1 = 10;
+                let b = * ;
+                do ok1;
+            "@);
+
+        // 1.16 syntax combinations: mut base, const generic type, global `::` alias, typeof(expr)::fn, static/extern modifiers
+        test::expect_compile_ok("v116_syntax_combinations",
+            @"
+                import pkg::std;
+
+                pub func root_fn()=> int { return 7; }
+
+                namespace comb
+                {
+                    type MutInt: mut int;
+                    type PubMutStruct: pub mut struct{ pub v: int };
+                    type ConstGen<A, N: int>: pub (A, int);
+                    alias GenTypeAlias<T>: (T, T);
+                    alias GlobalRef = ::root_fn;
+
+                    type Boxed: pub int
+                    {
+                        pub func tag()=> int { return 123; }
+                    }
+                    let sample = 1 as Boxed;
+                    alias ExprTypeofAlias = typeof(sample)::tag;
+
+                    pub static let s1 = 1;
+                    static pub let s2 = 2;
+
+                    pub func check()
+                    {
+                        let x = 5 as MutInt;
+                        let p = (1, 2) as ConstGen<int, {3}>;
+                        let g = (3, 4): GenTypeAlias<int>;
+                        let s = PubMutStruct{ v = 9 };
+                        assert(x as int == 5);
+                        assert(p.0 == 1);
+                        assert(g.1 == 4);
+                        assert(s.v == 9);
+                        assert(GlobalRef() == 7);
+                        assert(ExprTypeofAlias() == 123);
+                        assert(s1 + s2 == 3);
+                    }
+                }
+                comb::check();
+            "@);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. REPL + IRv2 (`const_closure_at`) + dev_1.16 state & rollback
+    // -------------------------------------------------------------------------
+    func test_repl_irv2_and_v116_state()
+    {
+        let r = test::ReplDriver::create();
+        defer r->close();
+
+        r->expect_declares("import_std", "import pkg::std;");
+
+        // Define variadic & regular functions in eval #1
+        r->expect_declares("def_var_fn", @"
+            func r_var_sum(head: int, ...)=> int
+            {
+                let mut s = head;
+                for (let x : ...) s += x as int;
+                return s;
+            }
+        "@);
+        r->expect_declares("def_mul_fn", "func r_mul(a: int, b: int)=> int { return a * b; }");
+
+        // Eval #2: call prior-eval variadic function directly
+        r->expect_echo("call_prior_variadic", "r_var_sum(10, 1, 2, 3, 4)", "20");
+
+        // Eval #3: store prior-eval function as first-class closure in struct & array and invoke
+        r->expect_declares("def_holder", "type Holder: pub struct{ pub fn: (int, int)=> int };");
+        r->expect_declares("store_closure", "let h = Holder{ fn = r_mul }; let fns = [r_mul];");
+        r->expect_echo("invoke_stored_struct_fn", "h.fn(6, 7)", "42");
+        r->expect_echo("invoke_stored_array_fn", "fns[0](8, 9)", "72");
+
+        // Eval #4: mutate globals across evals (exercises IRv2 PValue indirection),
+        // including `is` check writing into a mutable global and prior closures updating it
+        r->expect_declares("def_mut_globals", @"
+            let mut g_flag = false;
+            let mut g_cnt = 10;
+            let mut g_real = 1.5;
+            let mut g_text = "init";
+            let g_dyn = 123 as dynamic;
+            func r_bump_global(d: int)=> int { g_cnt += d; return g_cnt; }
+        "@);
+        r->expect_declares("assign_is_to_global", "g_flag = g_dyn is int;");
+        r->expect_echo("read_mut_global_true", "g_flag", "true");
+        r->expect_declares("assign_is_false", "g_flag = g_dyn is string;");
+        r->expect_echo("read_mut_global_false", "g_flag", "false");
+        r->expect_echo("pvalue_fn_mutate", "r_bump_global(5)", "15");
+        r->expect_declares("pvalue_direct_mutate", "g_cnt += 20; g_real += 2.25; g_text += \"_ok\";");
+        r->expect_echo("pvalue_read_cnt", "g_cnt", "35");
+        r->expect_echo("pvalue_read_real", "g_real", "3.75");
+        r->expect_echo("pvalue_read_text", "g_text", "\"init_ok\"");
+        r->expect_echo("pvalue_fn_sees_direct_mutate", "r_bump_global(1)", "36");
+
+        // Eval #5: session-stable source_group allows constructing `local`-construct type across evals
+        r->expect_declares("def_local_ctor_type", "pub type SessionLocalInt: int;");
+        r->expect_echo("construct_local_ctor_in_next_eval", "(42 as SessionLocalInt) as int", "42");
+
+        // Eval #6: template value alias defined in one eval, instantiated in the next
+        r->expect_declares("def_tpl_target", "func r_id<T>(x: T)=> T { return x; }");
+        r->expect_declares("def_tpl_valias", "alias r_alias<T> = r_id;");
+        r->expect_echo("use_tpl_valias_next_eval", "r_alias:<int>(77)", "77");
+
+        // Eval #7: Incomplete input on partial 1.16 declarations
+        r->expect_incomplete("incomplete_type", "pub type IncompleteT: pub struct{");
+        r->expect_incomplete("incomplete_enum", "pub enum local IncompleteE {");
+
+        // Eval #8: Echoing 1.16 types (newtype, enum, struct with local/mut fields, generic union)
+        r->expect_declares("def_echo_types", @"
+            enum REnum { A = 1, B = 2 }
+            type RBox: struct{ local a: int, pub b: mut string };
+        "@);
+        r->expect_echo_contains("echo_newtype", "99 as SessionLocalInt", "99");
+        r->expect_echo_contains("echo_enum", "REnum::B", "2");
+        r->expect_echo_contains("echo_struct_local_mut", "RBox{ a = 5, b = mut \"ok\" }", "ok");
+        r->expect_echo_contains("echo_option_union", "option::value(42)", "42");
+
+        // Eval #9: Compile error rollback keeps prior state intact and does not leak failed root decl
+        r->expect_compile_error("rollback_failed_eval", "let should_not_exist = 999; let broken = ;");
+        r->expect_compile_error("rollback_var_absent", "should_not_exist");
+        r->expect_echo("prior_fn_still_works", "r_mul(3, 4)", "12");
+        r->expect_echo("prior_global_still_works", "g_flag", "false");
+    }
+}
+
+do test::suite("test_v116_alias_parser")
+    ->tags(["unit", "v1.16"])
+    ->case("value_alias_corners", test_v116_alias_parser::test_value_alias_corners)
+    ->case("lalr1_parser_and_macro_boundaries", test_v116_alias_parser::test_lalr1_parser_and_macro_boundaries)
+    ->case("repl_irv2_and_v116_state", test_v116_alias_parser::test_repl_irv2_and_v116_state);

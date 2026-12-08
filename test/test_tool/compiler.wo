@@ -1,0 +1,380 @@
+import pkg::std;
+import pkg::buffer;
+import pkg::dumpling;
+
+import core;
+
+namespace test
+{
+    pub func register_vfile(vpath: string, content: string)=> bool
+    {
+        return dumpling::VFile::register(vpath, content as buffer, false);
+    }
+
+    pub func expect_compile_ok_at(name: string, vpath: string, src: string)
+    {
+        match (dumpling::Program::create(vpath, src as buffer, false))
+        {
+        ok(_)?
+            record_pass();
+        err(errs)?
+            record_fail(F"expect_compile_ok({name}) failed:\n{errs->to_string()}", 4);
+        }
+    }
+
+    pub func expect_compile_ok(name: string, src: string)
+    {
+        expect_compile_ok_at(name, F"test_compile_helper/{name}.wo", src);
+    }
+
+    pub func expect_compile_fail_at(name: string, vpath: string, src: string)
+    {
+        match (dumpling::Program::create(vpath, src as buffer, false))
+        {
+        ok(_)?
+            record_fail(F"expect_compile_fail({name}) failed: compiled unexpectedly without error", 4);
+        err(_)?
+            record_pass();
+        }
+    }
+
+    pub func expect_compile_fail(name: string, src: string)
+    {
+        expect_compile_fail_at(name, F"test_compile_helper/{name}.wo", src);
+    }
+
+    pub func expect_compile_error_contains_at(
+        name: string, vpath: string, src: string, expected_substr: string)
+    {
+        match (dumpling::Program::create(vpath, src as buffer, false))
+        {
+        ok(_)?
+            record_fail(
+                F"expect_compile_error_contains({name}) failed: compiled unexpectedly without error", 4);
+        err(errs)?
+        {
+            let full = errs->to_string();
+            if (full->find(expected_substr)->is_value)
+                record_pass();
+            else
+                record_fail(
+                    F"expect_compile_error_contains({name}) failed: `{expected_substr}` not found in:\n{full}", 4);
+        }
+        }
+    }
+
+    pub func expect_compile_error_contains(name: string, src: string, expected_substr: string)
+    {
+        expect_compile_error_contains_at(name, F"test_compile_helper/{name}.wo", src, expected_substr);
+    }
+
+    pub func expect_cross_compile_ok(
+        name: string,
+        vfiles: array<(string, string)>,
+        main_vpath: string,
+        main_src: string)
+    {
+        for (let (vp, content) : vfiles)
+        {
+            if (!register_vfile(vp, content))
+            {
+                record_fail(F"expect_cross_compile_ok({name}) failed: cannot register vfile `{vp}`", 4);
+                return;
+            }
+        }
+        expect_compile_ok_at(name, main_vpath, main_src);
+    }
+
+    pub func expect_cross_compile_fail(
+        name: string,
+        vfiles: array<(string, string)>,
+        main_vpath: string,
+        main_src: string)
+    {
+        for (let (vp, content) : vfiles)
+        {
+            if (!register_vfile(vp, content))
+            {
+                record_fail(F"expect_cross_compile_fail({name}) failed: cannot register vfile `{vp}`", 4);
+                return;
+            }
+        }
+        expect_compile_fail_at(name, main_vpath, main_src);
+    }
+
+    pub func expect_cross_compile_error_contains(
+        name: string,
+        vfiles: array<(string, string)>,
+        main_vpath: string,
+        main_src: string,
+        expected_substr: string)
+    {
+        for (let (vp, content) : vfiles)
+        {
+            if (!register_vfile(vp, content))
+            {
+                record_fail(
+                    F"expect_cross_compile_error_contains({name}) failed: cannot register vfile `{vp}`", 4);
+                return;
+            }
+        }
+        expect_compile_error_contains_at(name, main_vpath, main_src, expected_substr);
+    }
+
+    local func _run_loaded_program<RetT>(
+        label: string,
+        prog_res: result<dumpling::Program, dumpling::CompileErrors>,
+        entry_symbol: string,
+        check: (string, RetT)=> void)
+    {
+        match (prog_res)
+        {
+        err(errs)?
+            record_fail(F"compile_and_run_all_modes({label}) compile/load failed:\n{errs->to_string()}", 5);
+        ok(prog)?
+        {
+            match (prog->unsafe::load_extern:<()=> RetT>(entry_symbol))
+            {
+            none?
+                record_fail(F"compile_and_run_all_modes({label}) missing extern symbol `{entry_symbol}`", 5);
+            value(entry_fn)?
+            {
+                let res = entry_fn();
+                check(label, res);
+            }
+            }
+        }
+        }
+    }
+
+    pub func compile_and_run_all_modes<RetT>(
+        name: string,
+        vpath: string,
+        src: string,
+        entry_symbol: string,
+        check: (string, RetT)=> void)
+    {
+        let src_buf = src as buffer;
+
+        // 1. Source -> Interpreter
+        _run_loaded_program(
+            F"{name}[src/interp]",
+            dumpling::Program::create(vpath, src_buf, false),
+            entry_symbol,
+            check);
+
+        // 2. Source -> JIT
+        _run_loaded_program(
+            F"{name}[src/jit]",
+            dumpling::Program::create(vpath, src_buf, true),
+            entry_symbol,
+            check);
+
+        // 3 & 4. Dump binary -> Reload Interpreter & Reload JIT
+        match (dumpling::Program::dump_source(vpath, src_buf))
+        {
+        err(errs)?
+            record_fail(F"compile_and_run_all_modes({name}[dump]) failed:\n{errs->to_string()}", 4);
+        ok(bin_buf)?
+        {
+            record_pass();
+            _run_loaded_program(
+                F"{name}[bin/interp]",
+                dumpling::Program::create(F"{vpath}.woo", bin_buf, false),
+                entry_symbol,
+                check);
+            _run_loaded_program(
+                F"{name}[bin/jit]",
+                dumpling::Program::create(F"{vpath}.woo", bin_buf, true),
+                entry_symbol,
+                check);
+        }
+        }
+    }
+
+    pub type ReplDriver: struct{
+        repl: dumpling::Repl,
+    }
+    {
+        pub func create()=> ReplDriver
+        {
+            return ReplDriver{ repl = dumpling::Repl::create() };
+        }
+
+        pub func close(self: ReplDriver)
+        {
+            do self.repl->close();
+        }
+
+        pub func eval_raw(self: ReplDriver, src: string)
+        {
+            return self.repl->eval(src);
+        }
+
+        pub func expect_declares(self: ReplDriver, label: string, src: string)
+        {
+            match (self.repl->eval(src))
+            {
+            Ok(out)?
+            {
+                match (out)
+                {
+                none?
+                    record_pass();
+                value(text)?
+                    record_fail(F"REPL({label}) expected declaration (no echo), got `{text}`", 4);
+                }
+            }
+            CompileError(errs)?
+                record_fail(F"REPL({label}) unexpected compile error:\n{errs->to_string()}", 4);
+            Incomplete?
+                record_fail(F"REPL({label}) unexpected Incomplete", 4);
+            RuntimeError?
+                record_fail(F"REPL({label}) unexpected RuntimeError", 4);
+            OutOfMemory?
+                record_fail(F"REPL({label}) unexpected OutOfMemory", 4);
+            }
+        }
+
+        pub func expect_echo(self: ReplDriver, label: string, src: string, expected: string)
+        {
+            match (self.repl->eval(src))
+            {
+            Ok(out)?
+            {
+                match (out)
+                {
+                none?
+                    record_fail(F"REPL({label}) expected echo `{expected}`, got none", 4);
+                value(text)?
+                {
+                    if (text == expected)
+                        record_pass();
+                    else
+                        record_fail(F"REPL({label}) echo mismatch: actual `{text}` != expected `{expected}`", 4);
+                }
+                }
+            }
+            CompileError(errs)?
+                record_fail(F"REPL({label}) unexpected compile error:\n{errs->to_string()}", 4);
+            Incomplete?
+                record_fail(F"REPL({label}) unexpected Incomplete", 4);
+            RuntimeError?
+                record_fail(F"REPL({label}) unexpected RuntimeError", 4);
+            OutOfMemory?
+                record_fail(F"REPL({label}) unexpected OutOfMemory", 4);
+            }
+        }
+
+        pub func expect_echo_contains(self: ReplDriver, label: string, src: string, substr: string)
+        {
+            match (self.repl->eval(src))
+            {
+            Ok(out)?
+            {
+                match (out)
+                {
+                none?
+                    record_fail(F"REPL({label}) expected echo containing `{substr}`, got none", 4);
+                value(text)?
+                {
+                    if (text->find(substr)->is_value)
+                        record_pass();
+                    else
+                        record_fail(F"REPL({label}) expected `{substr}` in echo `{text}`", 4);
+                }
+                }
+            }
+            CompileError(errs)?
+                record_fail(F"REPL({label}) unexpected compile error:\n{errs->to_string()}", 4);
+            Incomplete?
+                record_fail(F"REPL({label}) unexpected Incomplete", 4);
+            RuntimeError?
+                record_fail(F"REPL({label}) unexpected RuntimeError", 4);
+            OutOfMemory?
+                record_fail(F"REPL({label}) unexpected OutOfMemory", 4);
+            }
+        }
+
+        pub func expect_compile_error(self: ReplDriver, label: string, src: string)
+        {
+            match (self.repl->eval(src))
+            {
+            CompileError(_)?
+                record_pass();
+            Ok(_)?
+                record_fail(F"REPL({label}) expected CompileError, got Ok", 4);
+            Incomplete?
+                record_fail(F"REPL({label}) expected CompileError, got Incomplete", 4);
+            RuntimeError?
+                record_fail(F"REPL({label}) expected CompileError, got RuntimeError", 4);
+            OutOfMemory?
+                record_fail(F"REPL({label}) expected CompileError, got OutOfMemory", 4);
+            }
+        }
+
+        pub func expect_compile_error_contains(
+            self: ReplDriver, label: string, src: string, substr: string)
+        {
+            match (self.repl->eval(src))
+            {
+            CompileError(errs)?
+            {
+                let full = errs->to_string();
+                if (full->find(substr)->is_value)
+                    record_pass();
+                else
+                    record_fail(
+                        F"REPL({label}) expected `{substr}` in compile error:\n{full}", 4);
+            }
+            Ok(_)?
+                record_fail(F"REPL({label}) expected CompileError, got Ok", 4);
+            Incomplete?
+                record_fail(F"REPL({label}) expected CompileError, got Incomplete", 4);
+            RuntimeError?
+                record_fail(F"REPL({label}) expected CompileError, got RuntimeError", 4);
+            OutOfMemory?
+                record_fail(F"REPL({label}) expected CompileError, got OutOfMemory", 4);
+            }
+        }
+
+        pub func expect_incomplete(self: ReplDriver, label: string, src: string)
+        {
+            match (self.repl->eval(src))
+            {
+            Incomplete?
+                record_pass();
+            Ok(_)?
+                record_fail(F"REPL({label}) expected Incomplete, got Ok", 4);
+            CompileError(errs)?
+                record_fail(F"REPL({label}) expected Incomplete, got CompileError:\n{errs->to_string()}", 4);
+            RuntimeError?
+                record_fail(F"REPL({label}) expected Incomplete, got RuntimeError", 4);
+            OutOfMemory?
+                record_fail(F"REPL({label}) expected Incomplete, got OutOfMemory", 4);
+            }
+        }
+
+        pub func expect_runtime_error(self: ReplDriver, label: string, src: string)
+        {
+            if (!can_catch_panic())
+            {
+                record_skip_note(F"REPL({label}) runtime error check skipped: pass --woort-halt-panic-vm 1");
+                return;
+            }
+            match (self.repl->eval(src))
+            {
+            RuntimeError?
+                record_pass();
+            Ok(_)?
+                record_fail(F"REPL({label}) expected RuntimeError, got Ok", 4);
+            CompileError(errs)?
+                record_fail(F"REPL({label}) expected RuntimeError, got CompileError:\n{errs->to_string()}", 4);
+            Incomplete?
+                record_fail(F"REPL({label}) expected RuntimeError, got Incomplete", 4);
+            OutOfMemory?
+                record_fail(F"REPL({label}) expected RuntimeError, got OutOfMemory", 4);
+            }
+        }
+    }
+}

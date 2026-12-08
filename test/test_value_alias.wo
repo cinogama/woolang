@@ -1,5 +1,5 @@
 import pkg::std;
-import smoke_v116_tool;
+import test_tool;
 
 /* Value aliases (dev_1.16): `alias Name<...> = <value-name>;` introduces
    another name for a function or variable. The alias always points at the
@@ -7,7 +7,7 @@ import smoke_v116_tool;
    written at the use site belong to the target (or instantiate the alias
    itself when the alias is a template). */
 
-namespace smoke_v116_value_alias
+namespace test_value_alias
 {
     func identity<T>(x: T)=> T
     {
@@ -215,4 +215,4 @@ namespace smoke_v116_value_alias
     alias later = identity;
 }
 
-test_function("smoke_v116_value_alias.main", smoke_v116_value_alias::main);
+test_function("test_value_alias.main", test_value_alias::main);

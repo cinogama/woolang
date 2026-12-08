@@ -1,12 +1,12 @@
 import pkg::std;
-import smoke_v116_tool;
+import test_tool;
 
 /* Basic-language smoke test: after the 1.16 grammar/LR1 table was
    regenerated (`type` keyword, pub/internal/local, access modifier
    slots in enum/union declarations), make sure the rest of the
    language still compiles and runs. */
 
-namespace smoke_v116_basic
+namespace test_syntax
 {
     type Point: struct{
         pub x: int,
@@ -172,4 +172,4 @@ namespace smoke_v116_basic
     }
 }
 
-test_function("smoke_v116_basic.main", smoke_v116_basic::main);
+test_function("test_syntax.main", test_syntax::main);

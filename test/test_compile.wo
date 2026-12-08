@@ -3057,8 +3057,8 @@ do A:<int>;
     }
 }
 
-test_function("test_compile.main", test_compile::main);
-test_function("test_compile.recursive_template_instance", test_compile::test_compile_recursive_template_instance);
-test_function("test_compile.lexer_errors", test_compile::test_compile_lexer_errors);
-test_function("test_compile.type_errors", test_compile::test_compile_type_errors);
-test_function("test_compile.enum_union_item_access_modifier", test_compile::test_compile_enum_union_item_access_modifier);
+test_function_tagged("test_compile.main", ["compiler", "slow"], test_compile::main);
+test_function_tagged("test_compile.recursive_template_instance", ["compiler"], test_compile::test_compile_recursive_template_instance);
+test_function_tagged("test_compile.lexer_errors", ["compiler"], test_compile::test_compile_lexer_errors);
+test_function_tagged("test_compile.type_errors", ["compiler"], test_compile::test_compile_type_errors);
+test_function_tagged("test_compile.enum_union_item_access_modifier", ["compiler"], test_compile::test_compile_enum_union_item_access_modifier);

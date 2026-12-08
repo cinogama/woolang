@@ -1,0 +1,257 @@
+import pkg::std;
+import pkg::math;
+import pkg::dumpling;
+
+import core;
+
+namespace test
+{
+    local func _values_equal<T>(a: T, b: T)=> bool
+    {
+        if (a is string)
+            return a == b;
+        else
+            return std::is_same(a, b);
+    }
+
+    pub func assure(cond: bool)
+    {
+        if (cond)
+            record_pass();
+        else
+            record_fail("expected condition to be true, got false", 4);
+    }
+
+    pub func assure_msg(cond: bool, msg: string)
+    {
+        if (cond)
+            record_pass();
+        else
+            record_fail(F"expected true: {msg}", 4);
+    }
+
+    pub func expect_true(cond: bool, msg: string)
+    {
+        if (cond)
+            record_pass();
+        else
+            record_fail(F"expect_true failed: {msg}", 4);
+    }
+
+    pub func expect_false(cond: bool, msg: string)
+    {
+        if (!cond)
+            record_pass();
+        else
+            record_fail(F"expect_false failed: {msg}", 4);
+    }
+
+    pub func expect_eq<T>(actual: T, expected: T)
+    {
+        if (_values_equal(actual, expected))
+            record_pass();
+        else
+            record_fail(F"expect_eq failed: actual `{actual}` != expected `{expected}`", 4);
+    }
+
+    pub func expect_eq_msg<T>(actual: T, expected: T, msg: string)
+    {
+        if (_values_equal(actual, expected))
+            record_pass();
+        else
+            record_fail(F"expect_eq failed ({msg}): actual `{actual}` != expected `{expected}`", 4);
+    }
+
+    pub func expect_ne<T>(actual: T, unexpected: T)
+    {
+        if (!_values_equal(actual, unexpected))
+            record_pass();
+        else
+            record_fail(F"expect_ne failed: both equal `{actual}`", 4);
+    }
+
+    pub func expect_ne_msg<T>(actual: T, unexpected: T, msg: string)
+    {
+        if (!_values_equal(actual, unexpected))
+            record_pass();
+        else
+            record_fail(F"expect_ne failed ({msg}): both equal `{actual}`", 4);
+    }
+
+    pub func expect_lt<T>(a: T, b: T)
+    {
+        if (a < b)
+            record_pass();
+        else
+            record_fail(F"expect_lt failed: `{a}` is not < `{b}`", 4);
+    }
+
+    pub func expect_le<T>(a: T, b: T)
+    {
+        if (a <= b)
+            record_pass();
+        else
+            record_fail(F"expect_le failed: `{a}` is not <= `{b}`", 4);
+    }
+
+    pub func expect_gt<T>(a: T, b: T)
+    {
+        if (a > b)
+            record_pass();
+        else
+            record_fail(F"expect_gt failed: `{a}` is not > `{b}`", 4);
+    }
+
+    pub func expect_ge<T>(a: T, b: T)
+    {
+        if (a >= b)
+            record_pass();
+        else
+            record_fail(F"expect_ge failed: `{a}` is not >= `{b}`", 4);
+    }
+
+    pub func expect_near(actual: real, expected: real, eps: real)
+    {
+        let diff = math::abs(actual - expected);
+        if (diff <= eps)
+            record_pass();
+        else
+            record_fail(F"expect_near failed: actual `{actual}`, expected `{expected}`, diff `{diff}` > eps `{eps}`", 4);
+    }
+
+    pub func expect_str_contains(haystack: string, needle: string)
+    {
+        if (haystack->find(needle)->is_value)
+            record_pass();
+        else
+            record_fail(F"expect_str_contains failed: `{needle}` not found in `{haystack}`", 4);
+    }
+
+    pub func expect_seq_eq<T>(actual: array<T>, expected: array<T>)
+    {
+        if (actual->len() != expected->len())
+        {
+            record_fail(F"expect_seq_eq length mismatch: actual len {actual->len()} != expected len {expected->len()}", 4);
+            return;
+        }
+        let n = actual->len();
+        for (let mut i = 0; i < n; i += 1)
+        {
+            if (!_values_equal(actual[i], expected[i]))
+            {
+                record_fail(F"expect_seq_eq mismatch at index {i}: actual `{actual[i]}` != expected `{expected[i]}`", 4);
+                return;
+            }
+        }
+        record_pass();
+    }
+
+    pub func expect_vec_eq<T>(actual: vec<T>, expected: array<T>)
+    {
+        if (actual->len() != expected->len())
+        {
+            record_fail(F"expect_vec_eq length mismatch: actual len {actual->len()} != expected len {expected->len()}", 4);
+            return;
+        }
+        let n = actual->len();
+        for (let mut i = 0; i < n; i += 1)
+        {
+            if (!_values_equal(actual[i], expected[i]))
+            {
+                record_fail(F"expect_vec_eq mismatch at index {i}: actual `{actual[i]}` != expected `{expected[i]}`", 4);
+                return;
+            }
+        }
+        record_pass();
+    }
+
+    pub func expect_some<T>(opt: option<T>, msg: string)=> option<T>
+    {
+        if (opt->is_value)
+            record_pass();
+        else
+            record_fail(F"expect_some failed ({msg}): got option::none", 4);
+        return opt;
+    }
+
+    pub func expect_none<T>(opt: option<T>, msg: string)
+    {
+        if (!opt->is_value)
+            record_pass();
+        else
+            record_fail(F"expect_none failed ({msg}): got option::value({opt->unwrap})", 4);
+    }
+
+    pub func expect_ok<T, E>(res: result<T, E>, msg: string)=> option<T>
+    {
+        match (res)
+        {
+        ok(v)?
+        {
+            record_pass();
+            return option::value(v);
+        }
+        err(e)?
+        {
+            record_fail(F"expect_ok failed ({msg}): got err({e})", 4);
+            return option::none;
+        }
+        }
+    }
+
+    pub func expect_err<T, E>(res: result<T, E>, msg: string)=> option<E>
+    {
+        match (res)
+        {
+        ok(v)?
+        {
+            record_fail(F"expect_err failed ({msg}): got ok({v})", 4);
+            return option::none;
+        }
+        err(e)?
+        {
+            record_pass();
+            return option::value(e);
+        }
+        }
+    }
+
+    pub func expect_panic(label: string, fn: ()=> void)
+    {
+        if (!can_catch_panic())
+        {
+            record_skip_note(F"expect_panic({label}) skipped: pass --woort-halt-panic-vm 1 to execute panic tests");
+            return;
+        }
+
+        match (dumpling::dispatch(fn))
+        {
+        ok(_)?
+            record_fail(F"expect_panic({label}) failed: function returned normally without panicking", 4);
+        err(_)?
+            record_pass();
+        }
+    }
+
+    pub func expect_panic_contains(label: string, substr: string, fn: ()=> void)
+    {
+        if (!can_catch_panic())
+        {
+            record_skip_note(F"expect_panic_contains({label}) skipped: pass --woort-halt-panic-vm 1 to execute panic tests");
+            return;
+        }
+
+        match (dumpling::dispatch(fn))
+        {
+        ok(_)?
+            record_fail(F"expect_panic_contains({label}) failed: function returned normally without panicking", 4);
+        err(msg)?
+        {
+            if (msg->find(substr)->is_value)
+                record_pass();
+            else
+                record_fail(F"expect_panic_contains({label}) failed: expected `{substr}` in panic msg `{msg}`", 4);
+        }
+        }
+    }
+}

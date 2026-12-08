@@ -1,8 +1,8 @@
 import pkg::std;
-import smoke_v116_tool;
+import test_tool;
 
 /* Local-symbol localization (dev_1.16), second file. See
-   smoke_v116_local_a.wo for the explanation. Every name below also
+   test_local_a.wo for the explanation. Every name below also
    exists in that file, in the same scopes. */
 
 let file_local_value = "B";
@@ -32,7 +32,7 @@ pub func make_file_local_pair_b()=> int
     return file_local_pair{ v = 200 }->to_int();
 }
 
-namespace smoke_v116_local
+namespace test_local
 {
     let tag = "B";
     func helper()
@@ -56,4 +56,4 @@ namespace smoke_v116_local
     }
 }
 
-test_function("smoke_v116_localization.b", smoke_v116_local::main_local_b);
+test_function("test_local.b", test_local::main_local_b);

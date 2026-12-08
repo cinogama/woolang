@@ -1,0 +1,333 @@
+import pkg::std;
+
+import core;
+
+namespace test
+{
+    pub type RunOptions: pub struct{
+        pub filters: vec<string>,
+        pub excludes: vec<string>,
+        pub include_tags: vec<string>,
+        pub exclude_tags: vec<string>,
+        pub list_only: mut bool,
+        pub show_help: mut bool,
+        pub fail_fast: mut bool,
+        pub quiet: mut bool,
+        pub verbose: mut bool,
+        pub repeat: mut int,
+    };
+
+    pub func default_options()=> RunOptions
+    {
+        return RunOptions{
+            filters = []mut as vec<string>,
+            excludes = []mut as vec<string>,
+            include_tags = []mut as vec<string>,
+            exclude_tags = []mut as vec<string>,
+            list_only = mut false,
+            show_help = mut false,
+            fail_fast = mut false,
+            quiet = mut false,
+            verbose = mut false,
+            repeat = mut 1,
+        };
+    }
+
+    pub func print_cli_help()
+    {
+        std::println("Woolang Test Framework Options:");
+        std::println("  --list                   List matching test cases and exit.");
+        std::println("  --filter <substr>        Only run cases whose name contains <substr> (repeatable).");
+        std::println("  --exclude <substr>       Exclude cases whose name contains <substr> (repeatable).");
+        std::println("  --tag <tag>              Only run cases having any of the given tags (repeatable).");
+        std::println("  --exclude-tag <tag>      Exclude cases having any of the given tags (repeatable).");
+        std::println("  --fast                   Shorthand for --exclude-tag slow --exclude-tag bench.");
+        std::println("  --fail-fast              Stop immediately on the first failing test case.");
+        std::println("  --repeat <N>             Repeat the selected suite N times (default: 1).");
+        std::println("  --quiet                  Print only failures and the final summary.");
+        std::println("  --verbose                Print all assertion failure details and skip notes.");
+        std::println("  --test-help              Show this help message and exit.");
+    }
+
+    pub func parse_cli_options()=> RunOptions
+    {
+        let opts = default_options();
+        let args = std::cmdlines();
+        let n = args->len();
+
+        for (let mut i = 0; i < n; i += 1)
+        {
+            let a = args[i];
+            if (a == "--list")
+                opts.list_only = true;
+            else if (a == "--test-help")
+                opts.show_help = true;
+            else if (a == "--fail-fast")
+                opts.fail_fast = true;
+            else if (a == "--quiet")
+                opts.quiet = true;
+            else if (a == "--verbose")
+                opts.verbose = true;
+            else if (a == "--fast")
+            {
+                opts.exclude_tags->add("slow");
+                opts.exclude_tags->add("bench");
+            }
+            else if (a == "--filter" && i + 1 < n)
+            {
+                i += 1;
+                opts.filters->add(args[i]);
+            }
+            else if (a == "--exclude" && i + 1 < n)
+            {
+                i += 1;
+                opts.excludes->add(args[i]);
+            }
+            else if (a == "--tag" && i + 1 < n)
+            {
+                i += 1;
+                opts.include_tags->add(args[i]);
+            }
+            else if (a == "--exclude-tag" && i + 1 < n)
+            {
+                i += 1;
+                opts.exclude_tags->add(args[i]);
+            }
+            else if (a == "--repeat" && i + 1 < n)
+            {
+                i += 1;
+                let parsed = args[i] as int;
+                if (parsed > 0)
+                    opts.repeat = parsed;
+            }
+        }
+        return opts;
+    }
+
+    local func _format_tags(tags: array<string>)=> string
+    {
+        if (tags->len() == 0)
+            return "";
+        let mut s = "[";
+        let n = tags->len();
+        for (let mut i = 0; i < n; i += 1)
+        {
+            if (i > 0)
+                s += ", ";
+            s += tags[i];
+        }
+        return s + "]";
+    }
+
+    local func _matches_options(entry: CaseEntry, opts: RunOptions)=> bool
+    {
+        if (opts.filters->len() > 0)
+        {
+            let mut matched = false;
+            for (let f : opts.filters)
+            {
+                if (entry.name->find(f)->is_value)
+                {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched)
+                return false;
+        }
+
+        for (let ex : opts.excludes)
+        {
+            if (entry.name->find(ex)->is_value)
+                return false;
+        }
+
+        if (opts.include_tags->len() > 0)
+        {
+            let mut tag_hit = false;
+            for (let t : opts.include_tags)
+            {
+                if (entry.tags->find(t)->is_value)
+                {
+                    tag_hit = true;
+                    break;
+                }
+            }
+            if (!tag_hit)
+                return false;
+        }
+
+        for (let et : opts.exclude_tags)
+        {
+            if (entry.tags->find(et)->is_value)
+                return false;
+        }
+
+        return true;
+    }
+
+    pub func run_with_options(opts: RunOptions)=> int
+    {
+        if (opts.show_help)
+        {
+            print_cli_help();
+            return 0;
+        }
+
+        let selected = []mut as vec<CaseEntry>;
+        for (let entry : _registry)
+        {
+            if (_matches_options(entry, opts))
+                selected->add(entry);
+        }
+
+        if (opts.list_only)
+        {
+            std::println(F"Matched {selected->len()} / {_registry->len()} test cases:");
+            for (let entry : selected)
+            {
+                let tag_str = _format_tags(entry.tags);
+                let skip_str = entry.skip_reason->is_value
+                    ? F" (SKIP: {entry.skip_reason->unwrap})"
+                    | "";
+                if (tag_str != "")
+                    std::println(F"  {entry.name}  {tag_str}{skip_str}");
+                else
+                    std::println(F"  {entry.name}{skip_str}");
+            }
+            return 0;
+        }
+
+        let total_cases = selected->len();
+        let suite_begin = std::clock();
+
+        let mut passed_cases = 0;
+        let mut failed_cases = 0;
+        let mut skipped_cases = 0;
+        let mut total_pass_asserts = 0;
+        let mut total_fail_asserts = 0;
+        let mut total_skip_notes = 0;
+        let failed_names = []mut as vec<string>;
+
+        if (!opts.quiet)
+        {
+            let panic_mode = can_catch_panic() ? "enabled" | "disabled (pass --woort-halt-panic-vm 1)";
+            std::println(
+                F"=== Woolang Test Suite: {total_cases} selected / {_registry->len()} registered (repeat={opts.repeat}, panic-catch={panic_mode}) ===");
+        }
+
+        let mut aborted_early = false;
+
+        for (let mut round = 1; round <= opts.repeat && !aborted_early; round += 1)
+        {
+            if (opts.repeat > 1 && !opts.quiet)
+                std::println(F"--- Round {round} / {opts.repeat} ---");
+
+            for (let mut idx = 0; idx < total_cases; idx += 1)
+            {
+                let entry = selected[idx];
+                let tag_str = _format_tags(entry.tags);
+                let tag_suffix = tag_str != "" ? F" {tag_str}" | "";
+
+                match (entry.skip_reason)
+                {
+                value(reason)?
+                {
+                    skipped_cases += 1;
+                    if (!opts.quiet)
+                        std::println(F"[SKIP] ({idx + 1}/{total_cases}) {entry.name}{tag_suffix} - {reason}");
+                    continue;
+                }
+                none?;
+                }
+
+                _reset_case_state(opts.verbose);
+                if (!opts.quiet)
+                    std::println(F"===================== Testing: {entry.name} =====================");
+
+                let case_begin = std::clock();
+
+                match (entry.before_each)
+                {
+                value(hook)? hook();
+                none?;
+                }
+
+                {
+                    defer
+                    {
+                        match (entry.after_each)
+                        {
+                        value(hook)? hook();
+                        none?;
+                        }
+                    };
+                    entry.function();
+                }
+
+                let case_elapsed = std::clock() - case_begin;
+                let (pass_cnt, fail_cnt, skip_notes, runtime_skip) = _snapshot_case_state();
+
+                total_pass_asserts += pass_cnt;
+                total_fail_asserts += fail_cnt;
+                total_skip_notes += skip_notes;
+
+                let dur_str = format_duration(case_elapsed);
+
+                if (fail_cnt != 0)
+                {
+                    failed_cases += 1;
+                    failed_names->add(F"{entry.name} ({fail_cnt} failed, {pass_cnt} passed, {dur_str})");
+                    std::println(F"[FAIL] ({idx + 1}/{total_cases}) {entry.name}{tag_suffix} - Passed: {pass_cnt}, Failed: {fail_cnt} ({dur_str})");
+
+                    if (opts.fail_fast)
+                    {
+                        aborted_early = true;
+                        break;
+                    }
+                }
+                else if (runtime_skip->is_value)
+                {
+                    skipped_cases += 1;
+                    if (!opts.quiet)
+                        std::println(F"[SKIP] ({idx + 1}/{total_cases}) {entry.name}{tag_suffix} - {runtime_skip->unwrap} ({dur_str})");
+                }
+                else
+                {
+                    passed_cases += 1;
+                    if (!opts.quiet)
+                    {
+                        let note_str = skip_notes > 0 ? F", {skip_notes} checks skipped" | "";
+                        std::println(F"[PASS] ({idx + 1}/{total_cases}) {entry.name}{tag_suffix} - Passed: {pass_cnt}{note_str} ({dur_str})");
+                    }
+                }
+            }
+        }
+
+        let total_elapsed = std::clock() - suite_begin;
+        std::println("=================================================================");
+        std::println(
+            F"Test Summary: {passed_cases} passed, {failed_cases} failed, {skipped_cases} skipped / {passed_cases + failed_cases + skipped_cases} executed");
+        std::println(
+            F"Assertions:   {total_pass_asserts} passed, {total_fail_asserts} failed" +
+            (total_skip_notes > 0 ? F", {total_skip_notes} checks skipped" | ""));
+        std::println(F"Elapsed:      {format_duration(total_elapsed)}");
+
+        if (failed_names->len() > 0)
+        {
+            std::println("Failed cases:");
+            for (let item : failed_names)
+                std::println(F"  - {item}");
+            std::println("=================================================================");
+            return 1;
+        }
+
+        std::println("=================================================================");
+        return 0;
+    }
+
+    pub func run_cli()=> int
+    {
+        return run_with_options(parse_cli_options());
+    }
+}

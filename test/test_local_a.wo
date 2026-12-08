@@ -1,5 +1,5 @@
 import pkg::std;
-import smoke_v116_tool;
+import test_tool;
 
 /* Local-symbol localization (dev_1.16): inside a namespace scope, a
    `local` symbol (or a symbol without access modifier, which defaults
@@ -7,8 +7,8 @@ import smoke_v116_tool;
    declare the same name in the same namespace; each file only sees
    its own.
 
-   This file and smoke_v116_local_b.wo intentionally declare the very
-   same names at both the root namespace and smoke_v116_local. On
+   This file and test_local_b.wo intentionally declare the very
+   same names at both the root namespace and test_local. On
    master this was a redefinition error. */
 
 let file_local_value = "A";
@@ -38,7 +38,7 @@ pub func make_file_local_pair_a()=> int
     return file_local_pair{ v = 100 }->to_int();
 }
 
-namespace smoke_v116_local
+namespace test_local
 {
     let tag = "A";
     func helper()
@@ -60,4 +60,4 @@ namespace smoke_v116_local
     }
 }
 
-test_function("smoke_v116_localization.a", smoke_v116_local::main_local_a);
+test_function("test_local.a", test_local::main_local_a);

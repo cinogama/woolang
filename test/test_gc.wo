@@ -42,6 +42,8 @@ namespace test_gc
         let arr_a = [[12345678]mut,]mut, arr_b = []mut as vec<vec<int>>;
         
         let test_begin_time = std::clock();
+        let mut local_ok = 0;
+        let mut local_fail = 0;
         
         while (std::clock() - test_begin_time <= TEST_TIME)
         {
@@ -68,7 +70,10 @@ namespace test_gc
             local_list->add(arr_a as dynamic);
             local_list->add(arr_b as dynamic);
             
-            test_assure(arr_b[0][0] == 12345678);
+            if (arr_b[0][0] == 12345678)
+                local_ok += 1;
+            else
+                local_fail += 1;
             
             tmp->add(arr_b[0]);
             do arr_b->remove(0);
@@ -81,13 +86,19 @@ namespace test_gc
             if (std::rand(1, 50000) == 233)
                 local_list->clear();
                 
-            test_assure(arr_a[0][0] == 12345678);
+            if (arr_a[0][0] == 12345678)
+                local_ok += 1;
+            else
+                local_fail += 1;
         }
         
         global_list_mx->lock();
         defer global_list_mx->unlock();
         
         global_list->clear();
+
+        test::record_pass_n(local_ok);
+        test::expect_eq_msg(local_fail, 0, F"test_gc worker {id} observed corrupted element");
         
         std::println("test_gc_co/thread id=", id, "finished!");
     }
@@ -96,11 +107,15 @@ namespace test_gc
     {
         global_list = [1 as dynamic,2 as dynamic,3 as dynamic,4 as dynamic,5 as dynamic]mut as vec<dynamic>;
         
-        do thread::create(test_gchandle_work);
+        let workers = []mut as vec<thread>;
+        workers->add(thread::create(test_gchandle_work));
         
         for (let (i, _): array::create(4, do nil)->iter |> iterator::enumerate)
-            do thread::create(\ = test_gc_parallel_work(i););
+            workers->add(thread::create(\ = test_gc_parallel_work(i);));
+
+        for (let th : workers)
+            do th->wait();
     }
 }
 
-test_function("test_gc.main", test_gc::main);
+test_function_tagged("test_gc.main", ["stress", "slow", "gc"], test_gc::main);

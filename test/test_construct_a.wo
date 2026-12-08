@@ -1,5 +1,5 @@
 import pkg::std;
-import smoke_v116_tool;
+import test_tool;
 
 /* Declaration-side tests for the 1.16 type/construct modifier split:
 
@@ -14,7 +14,7 @@ import smoke_v116_tool;
    file. `internal` means: constructible only inside the type's own
    namespace (the namespace carrying the type's name). */
 
-namespace smoke_v116_construct
+namespace test_construct
 {
     // Name pub, construct permission default = only this file.
     pub type LocalConstructInt: int;
@@ -150,4 +150,4 @@ namespace smoke_v116_construct
     }
 }
 
-test_function("smoke_v116_construct.declare", smoke_v116_construct::self_check);
+test_function("test_construct.declare", test_construct::self_check);

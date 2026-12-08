@@ -1,0 +1,429 @@
+import pkg::std;
+import pkg::math;
+import pkg::thread;
+
+import test_tool;
+
+namespace test_irv2_codegen
+{
+    // -------------------------------------------------------------------------
+    // 1. `nothing` expression production & propagation (commit 22eda21f)
+    // -------------------------------------------------------------------------
+    func add2(a: int, b: int)=> int
+    {
+        return a + b;
+    }
+
+    func pick_or_panic(cond: bool, v: int)=> int
+    {
+        return cond ? v | std::panic("unreachable_branch");
+    }
+
+    func infinite_nothing()=> nothing
+    {
+        for (;;) {}
+    }
+
+    func test_nothing_expression_propagation()
+    {
+        let mut t = true;
+        // Unary and binary operators with a dead `nothing` arm.
+        test::expect_eq(-(t ? 5 | std::panic("dead_unary")), -5);
+        test::expect_eq(10 + (t ? 20 | std::panic("dead_binary")), 30);
+
+        // Cast / boxing with a dead `nothing` arm.
+        let boxed = (t ? 7 | std::panic("dead_cast")) as dynamic;
+        test::expect_true(boxed is int, "boxed dynamic should hold int");
+        test::expect_eq(boxed as int, 7);
+
+        // Union payload construction with a dead `nothing` arm.
+        let opt_v = t ? option::value(9) | option::value(std::panic("dead_union"));
+        test::expect_eq(opt_v->unwrap, 9);
+
+        // Infinite loop typed as `nothing` in dead branch.
+        let from_loop = t ? 42 | (infinite_nothing() as int);
+        test::expect_eq(from_loop, 42);
+
+        // Tuple containing `nothing` unpacked into a call in dead branch.
+        let unpacked = t ? add2((11, 22)...) | add2((11, std::panic("dead_unpack"))...);
+        test::expect_eq(unpacked, 33);
+
+        // Return inside scope with defer when `nothing` is in dead branch.
+        let defer_ran = std::mutable::create(0);
+        let ret_with_defer = func(ok_flag: bool)=> int
+        {
+            defer { defer_ran->set(defer_ran->get() + 1); };
+            return ok_flag ? 99 | std::panic("dead_ret");
+        };
+        test::expect_eq(ret_with_defer(t), 99);
+        test::expect_eq(defer_ran->get(), 1);
+
+        // Flip t dynamically so optimizer cannot fold everything away.
+        t = false;
+        test::expect_eq(pick_or_panic(!t, 77), 77);
+
+        // Live `nothing` paths must trap cleanly.
+        test::expect_panic_contains("nothing_unary", "live_unary", func()
+        {
+            let x = -(std::panic("live_unary"): int);
+            do x;
+        });
+        test::expect_panic_contains("nothing_binary", "live_binary", func()
+        {
+            let x = 1 + (std::panic("live_binary"): int);
+            do x;
+        });
+        test::expect_panic_contains("nothing_cast", "live_cast", func()
+        {
+            let x = std::panic("live_cast") as int;
+            do x;
+        });
+        test::expect_panic_contains("nothing_union", "live_union", func()
+        {
+            let u = option::value(std::panic("live_union"));
+            do u;
+        });
+        test::expect_panic_contains("nothing_tuple_unpack", "live_unpack", func()
+        {
+            do add2((1, std::panic("live_unpack"))...);
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Left-to-right function call argument evaluation order (commit 5cfe89c9)
+    // -------------------------------------------------------------------------
+    func take4(a: int, b: int, c: int, d: int)=> int
+    {
+        return a * 1000 + b * 100 + c * 10 + d;
+    }
+
+    func take_var(...)=> int
+    {
+        let arr = ...;
+        let mut acc = 0;
+        for (let x : arr)
+            acc = acc * 10 + (x as int);
+        return acc;
+    }
+
+    func test_call_arg_eval_order_ltr()
+    {
+        let log = []mut as vec<int>;
+        let push = func(v: int)=> int
+        {
+            log->add(v);
+            return v;
+        };
+
+        // Direct call
+        log->clear();
+        let r1 = take4(push(1), push(2), push(3), push(4));
+        test::expect_eq(r1, 1234);
+        test::expect_vec_eq(log, [1, 2, 3, 4]);
+
+        // Indirect closure call (call_value)
+        log->clear();
+        let mut bias = 10;
+        let cls = func(a: int, b: int, c: int)=> int
+        {
+            return bias + a * 100 + b * 10 + c;
+        };
+        let r2 = cls(push(1), push(2), push(3));
+        test::expect_eq(r2, 133);
+        test::expect_vec_eq(log, [1, 2, 3]);
+        bias = 0;
+
+        // Nested calls
+        log->clear();
+        let r3 = take4(
+            add2(push(1), push(2)),
+            push(3),
+            add2(push(4), push(5)),
+            push(6));
+        test::expect_eq(r3, 3396);
+        test::expect_vec_eq(log, [1, 2, 3, 4, 5, 6]);
+
+        // Variadic call
+        log->clear();
+        let r4 = take_var(push(1), push(2), push(3), push(4));
+        test::expect_eq(r4, 1234);
+        test::expect_vec_eq(log, [1, 2, 3, 4]);
+
+        // Mixed fixed + tuple spread call
+        log->clear();
+        let r5 = take4(push(1), (push(2), push(3))..., push(4));
+        test::expect_eq(r5, 1234);
+        test::expect_vec_eq(log, [1, 2, 3, 4]);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Spread & variadic lowering (spread_struct / spread_rest)
+    // -------------------------------------------------------------------------
+    func collect_variadic(...)=> array<dynamic>
+    {
+        return ...;
+    }
+
+    func take_mixed_dyn(a: dynamic, b: dynamic, c: dynamic, d: dynamic, e: dynamic)=> string
+    {
+        return F"{a as int}|{b as real}|{c as bool}|{d as string}|{e->unsafe::cast:<array<int>>()->len()}";
+    }
+
+    func fixed_plus_var(head: dynamic, tag: dynamic, ...)=> string
+    {
+        let tail = ...;
+        let mut s = F"{head as int}:{tag as string}[{tail->len()}]=";
+        for (let item : tail)
+            s += F"{item},";
+        return s;
+    }
+
+    func sum5(a: int, b: int, c: int, d: int, e: int)=> int
+    {
+        return a + b + c + d + e;
+    }
+
+    func test_spread_and_variadic_lowering()
+    {
+        // spread_struct mixing BOX_INT, BOX_REAL, BOX_BOOL, COPY(string), COPY(array)
+        let mixed = (42, 3.5, true, "hi", [10, 20, 30]);
+        let var_arr = collect_variadic(mixed...);
+        test::expect_eq(var_arr->len(), 5);
+        test::expect_true(var_arr[0] is int, "spread int boxed");
+        test::expect_eq(var_arr[0] as int, 42);
+        test::expect_true(var_arr[1] is real, "spread real boxed");
+        test::expect_near(var_arr[1] as real, 3.5, 0.000000001);
+        test::expect_true(var_arr[2] is bool, "spread bool boxed");
+        test::expect_eq(var_arr[2] as bool, true);
+        test::expect_true(var_arr[3] is string, "spread string");
+        test::expect_eq(var_arr[3] as string, "hi");
+        test::expect_eq(var_arr[4]->unsafe::cast:<array<int>>()->len(), 3);
+
+        // spread_struct directly into fixed dynamic parameters
+        let mixed_dyn = (42 as dynamic, 3.5 as dynamic, true as dynamic, "hi" as dynamic, [10, 20, 30] as dynamic);
+        let dyn_summary = take_mixed_dyn(mixed_dyn...);
+        test::expect_eq(dyn_summary, "42|3.5|true|hi|3");
+
+        // spread_rest with fixed_count > 0 (direct call, boxed dynamic vec)
+        let dyn_vec = [7 as dynamic, "ok" as dynamic, 10 as dynamic, 20 as dynamic, 30 as dynamic]mut;
+        test::expect_eq(fixed_plus_var(dyn_vec...), "7:ok[3]=10,20,30,");
+
+        // spread_rest via indirect closure call (call_value)
+        let indirect_fn = func(a: int, b: int, ...)=> int
+        {
+            let rest = ...;
+            let mut acc = a * 100 + b;
+            for (let v : rest)
+                acc += v as int;
+            return acc;
+        };
+        let int_vec = [2, 5, 10, 20, 30]mut;
+        test::expect_eq(indirect_fn(int_vec...), 265);
+
+        // Multiple spreads in one call (tuple + scalar + tuple)
+        let p1 = (1, 2);
+        let p2 = (4, 5);
+        test::expect_eq(sum5(p1..., 3, p2...), 15);
+
+        // Empty variadic tail with exact fixed_count match
+        let exact2 = [9 as dynamic, "z" as dynamic]mut;
+        test::expect_eq(fixed_plus_var(exact2...), "9:z[0]=");
+
+        // Runtime panic when spreading a vector shorter than required fixed params
+        test::expect_panic("spread_short_vec", func()
+        {
+            let short_v = [1, 2]mut;
+            do sum5(short_v...);
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Integer division / modulo checks & div-check pass (commit 9ba42c65)
+    // -------------------------------------------------------------------------
+    func div_runtime(a: int, b: int)=> int { return a / b; }
+    func mod_runtime(a: int, b: int)=> int { return a % b; }
+    func div_const_neg1(a: int)=> int { return a / -1; }
+    func mod_const_neg1(a: int)=> int { return a % -1; }
+
+    func test_int_div_mod_checks()
+    {
+        let i64_max = 9223372036854775807;
+        let i64_min = -9223372036854775807 - 1;
+
+        // Safe constant divisors (div-check pass may elide guard)
+        let mut v = 100;
+        test::expect_eq(v / 2, 50);
+        test::expect_eq(v / 7, 14);
+        test::expect_eq(v % 7, 2);
+        v = -100;
+        test::expect_eq(v / 3, -33);
+        test::expect_eq(v % 3, -1);
+
+        // Boundary values that must succeed
+        test::expect_eq(i64_min / 2, -4611686018427387904);
+        test::expect_eq(i64_min % 2, 0);
+        test::expect_eq(i64_max / -1, -9223372036854775807);
+        test::expect_eq(i64_max % -1, 0);
+        test::expect_eq(div_const_neg1(42), -42);
+        test::expect_eq(mod_const_neg1(42), 0);
+
+        // Compile-time constant divide/mod by zero is rejected by compiler
+        test::expect_compile_fail("div_by_const_zero_rejected", "func f(a: int)=> int { return a / 0; }");
+        test::expect_compile_fail("mod_by_const_zero_rejected", "func f(a: int)=> int { return a % 0; }");
+
+        // Runtime traps: divide/mod by zero and INT64_MIN / -1 (runtime & constant -1)
+        let mut zero = 0;
+        let mut neg1 = -1;
+        test::expect_panic("div_by_zero_runtime", func() { do div_runtime(10, zero); });
+        test::expect_panic("mod_by_zero_runtime", func() { do mod_runtime(10, zero); });
+        test::expect_panic("div_i64min_neg1_runtime", func() { do div_runtime(i64_min, neg1); });
+        test::expect_panic("mod_i64min_neg1_runtime", func() { do mod_runtime(i64_min, neg1); });
+        test::expect_panic("div_i64min_neg1_const", func() { do div_const_neg1(i64_min); });
+        test::expect_panic("mod_i64min_neg1_const", func() { do mod_const_neg1(i64_min); });
+        zero = 0;
+        neg1 = -1;
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. const_struct, mutable captures + defer, dynamic unbox traps
+    // -------------------------------------------------------------------------
+    type FnPair: pub struct{
+        pub f1: (int)=> int,
+        pub f2: (int)=> int,
+    };
+
+    type NestedDispatch: pub struct{
+        pub tag: string,
+        pub ops: FnPair,
+        pub abs_fn: (int)=> int,
+    };
+
+    func inc_fn(x: int)=> int { return x + 1; }
+    func dbl_fn(x: int)=> int { return x * 2; }
+
+    let CONST_DISPATCH = NestedDispatch{
+        tag = "irv2_const_struct",
+        ops = FnPair{ f1 = inc_fn, f2 = dbl_fn },
+        abs_fn = math::abs:<int>,
+    };
+
+    func make_deferred_capture_reader()=> ()=> int
+    {
+        let x = std::mutable::create(10);
+        defer { x->set(x->get() + 5); };
+        return func()=> int { return x->get(); };
+    }
+
+    func test_const_struct_pvalue_and_unbox_traps()
+    {
+        // Constant struct containing function + extern references
+        test::expect_eq(CONST_DISPATCH.tag, "irv2_const_struct");
+        test::expect_eq(CONST_DISPATCH.ops.f1(9), 10);
+        test::expect_eq(CONST_DISPATCH.ops.f2(9), 18);
+        test::expect_eq(CONST_DISPATCH.abs_fn(-37), 37);
+
+        // Sibling closures sharing one mutable cell
+        let shared = std::mutable::create(1);
+        let add_shared = func(delta: int)=> int { shared->set(shared->get() + delta); return shared->get(); };
+        let read_shared = func()=> int { return shared->get(); };
+        test::expect_eq(add_shared(4), 5);
+        test::expect_eq(read_shared(), 5);
+        test::expect_eq(add_shared(10), 15);
+        test::expect_eq(read_shared(), 15);
+
+        // 3-level nested closure mutating outer mutable cell
+        let deep = std::mutable::create(0);
+        let lvl1 = func()=> ()=> ()=> int
+        {
+            return func()=> ()=> int
+            {
+                return func()=> int
+                {
+                    deep->set(deep->get() + 7);
+                    return deep->get();
+                };
+            };
+        };
+        let inner_fn = lvl1()();
+        test::expect_eq(inner_fn(), 7);
+        test::expect_eq(inner_fn(), 14);
+        test::expect_eq(deep->get(), 14);
+
+        // Defer mutating captured cell after closure creation before return
+        let reader = make_deferred_capture_reader();
+        test::expect_eq(reader(), 15);
+
+        // Dynamic unbox / cast failure traps
+        let d_str = "hello" as dynamic;
+        let d_int = 123 as dynamic;
+        let d_real = 3.14 as dynamic;
+        let d_bool = true as dynamic;
+        let d_nil = nil as dynamic;
+
+        test::expect_panic("unbox_str_as_int", func() { let x = d_str: int; do x; });
+        test::expect_panic("unbox_int_as_real", func() { let x = d_int: real; do x; });
+        test::expect_panic("unbox_real_as_bool", func() { let x = d_real: bool; do x; });
+        test::expect_panic("unbox_bool_as_string", func() { let x = d_bool: string; do x; });
+        test::expect_panic("unbox_nil_as_int", func() { let x = d_nil: int; do x; });
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Multi-threaded `woort_IRv2_once` static initialization
+    // -------------------------------------------------------------------------
+    let _once_mx = thread::mutex::create();
+    let mut _once_init_calls = 0;
+
+    func _get_static_once_value()=> (int, string)
+    {
+        static let val = func()=> (int, string)
+        {
+            // Sleep slightly before finishing so competing threads hit the
+            // initializing (flag == 1) state and spin/wait cleanly.
+            std::sleep(0.02);
+            _once_mx->lock();
+            defer _once_mx->unlock();
+            _once_init_calls += 1;
+            return (20261209, "initialized_once");
+        }();
+        return val;
+    }
+
+    func test_multithread_static_once()
+    {
+        let thread_count = 8;
+        let results = []mut as vec<(int, string)>;
+        let res_mx = thread::mutex::create();
+        let workers = []mut as vec<thread>;
+
+        for (let mut i = 0; i < thread_count; i += 1)
+        {
+            workers->add(thread::create(func()
+            {
+                let v = _get_static_once_value();
+                res_mx->lock();
+                defer res_mx->unlock();
+                results->add(v);
+            }));
+        }
+
+        for (let th : workers)
+            do th->wait();
+
+        test::expect_eq_msg(_once_init_calls, 1, "static let initializer must run exactly once");
+        test::expect_eq(results->len(), thread_count);
+        for (let (num, tag) : results)
+        {
+            test::expect_eq(num, 20261209);
+            test::expect_eq(tag, "initialized_once");
+        }
+    }
+}
+
+do test::suite("test_irv2_codegen")
+    ->tags(["unit", "irv2"])
+    ->case("nothing_expression_propagation", test_irv2_codegen::test_nothing_expression_propagation)
+    ->case("call_arg_eval_order_ltr", test_irv2_codegen::test_call_arg_eval_order_ltr)
+    ->case("spread_and_variadic_lowering", test_irv2_codegen::test_spread_and_variadic_lowering)
+    ->case("int_div_mod_checks", test_irv2_codegen::test_int_div_mod_checks)
+    ->case("const_struct_pvalue_and_unbox_traps", test_irv2_codegen::test_const_struct_pvalue_and_unbox_traps)
+    ->case("multithread_static_once", test_irv2_codegen::test_multithread_static_once);

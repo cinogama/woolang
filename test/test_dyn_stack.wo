@@ -49,10 +49,15 @@ namespace test_dyn_stack
         }
         let list = []mut as vec<int>;
         depth_foo(list, 0);
+        let mut ok_cnt = 0;
         for (let mut i = 0; i < 500_0000; i += 1)
         {
-            test_equal(list[i], 500_0000 - 1 - i);
+            if (list[i] == 500_0000 - 1 - i)
+                ok_cnt += 1;
+            else
+                test_equal(list[i], 500_0000 - 1 - i);
         }
+        test::record_pass_n(ok_cnt);
     }
     func test_gc_dyn_stack()
     {
@@ -94,4 +99,4 @@ namespace test_dyn_stack
     }
 }
 
-test_function("test_dyn_stack.main", test_dyn_stack::main);
+test_function_tagged("test_dyn_stack.main", ["stress", "slow"], test_dyn_stack::main);

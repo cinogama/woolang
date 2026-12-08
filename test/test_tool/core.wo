@@ -1,0 +1,278 @@
+import pkg::std;
+import pkg::std::debug;
+import pkg::thread;
+import pkg::iterator;
+
+namespace test
+{
+    pub type CaseEntry: struct{
+        pub name: string,
+        pub tags: array<string>,
+        pub skip_reason: option<string>,
+        pub before_each: option<()=> void>,
+        pub after_each: option<()=> void>,
+        pub function: ()=> void,
+    };
+
+    internal let _registry = []mut as vec<CaseEntry>;
+    internal let _state_mx = thread::mutex::create();
+
+    internal let mut _pass_count = 0;
+    internal let mut _fail_count = 0;
+    internal let mut _skip_note_count = 0;
+    internal let mut _verbose_failures = false;
+    internal let mut _max_printed_failures = 20;
+    internal let mut _printed_failures = 0;
+    internal let mut _current_skip_reason = option::none: option<string>;
+
+    internal func _reset_case_state(verbose: bool)
+    {
+        _state_mx->lock();
+        defer _state_mx->unlock();
+
+        _pass_count = 0;
+        _fail_count = 0;
+        _skip_note_count = 0;
+        _verbose_failures = verbose;
+        _printed_failures = 0;
+        _current_skip_reason = option::none;
+    }
+
+    internal func _snapshot_case_state()=> (int, int, int, option<string>)
+    {
+        _state_mx->lock();
+        defer _state_mx->unlock();
+
+        return (_pass_count, _fail_count, _skip_note_count, _current_skip_reason);
+    }
+
+    pub func print_traceback_from(skip_frames: int)
+    {
+        let frames = std::debug::traceback(skip_frames + 9);
+        for (let (n, frame) : frames->iter
+            |> iterator::skip(skip_frames)
+            |> iterator::enumerate
+            |> iterator::take(8))
+        {
+            std::println(F"    #{n}: {frame->to_string()}");
+        }
+        if (frames->len >= skip_frames + 9)
+            std::println("    ...");
+    }
+
+    pub func record_pass()
+    {
+        _state_mx->lock();
+        defer _state_mx->unlock();
+        _pass_count += 1;
+    }
+
+    pub func record_pass_n(count: int)
+    {
+        if (count <= 0)
+            return;
+        _state_mx->lock();
+        defer _state_mx->unlock();
+        _pass_count += count;
+    }
+
+    pub func record_fail(msg: string, skip_frames: int)
+    {
+        _state_mx->lock();
+        defer _state_mx->unlock();
+
+        _fail_count += 1;
+        if (_verbose_failures || _printed_failures < _max_printed_failures)
+        {
+            _printed_failures += 1;
+            std::println(F"  [ASSERT FAIL] {msg}");
+            print_traceback_from(skip_frames);
+            if (!_verbose_failures && _printed_failures == _max_printed_failures)
+                std::println(F"  [ASSERT FAIL] (further failure details suppressed; pass --verbose to show all)");
+        }
+    }
+
+    pub func record_skip_note(reason: string)
+    {
+        _state_mx->lock();
+        defer _state_mx->unlock();
+
+        _skip_note_count += 1;
+        if (_verbose_failures)
+            std::println(F"  [SKIP CHECK] {reason}");
+    }
+
+    pub func skip_current(reason: string)
+    {
+        _state_mx->lock();
+        defer _state_mx->unlock();
+
+        _current_skip_reason = option::value(reason);
+    }
+
+    pub func can_catch_panic()=> bool
+    {
+        let args = std::cmdlines();
+        let n = args->len();
+        for (let mut i = 0; i < n; i += 1)
+        {
+            let a = args[i];
+            if (a == "--woort-halt-panic-vm=1")
+                return true;
+            if (a == "--woort-halt-panic-vm" && i + 1 < n && args[i + 1] == "1")
+                return true;
+        }
+        return false;
+    }
+
+    internal func _merge_tags(base: vec<string>, extra: array<string>)=> array<string>
+    {
+        let merged = []mut as vec<string>;
+        for (let t : base)
+        {
+            if (!merged->find(t)->is_value)
+                merged->add(t);
+        }
+        for (let t : extra)
+        {
+            if (!merged->find(t)->is_value)
+                merged->add(t);
+        }
+        return merged->unsafe::cast:<array<string>>();
+    }
+
+    pub func register(case_name: string, f: ()=> void)
+    {
+        _registry->add(CaseEntry{
+            name = case_name,
+            tags = [],
+            skip_reason = option::none,
+            before_each = option::none,
+            after_each = option::none,
+            function = f,
+        });
+    }
+
+    pub func register_tagged(case_name: string, tags: array<string>, f: ()=> void)
+    {
+        _registry->add(CaseEntry{
+            name = case_name,
+            tags = tags,
+            skip_reason = option::none,
+            before_each = option::none,
+            after_each = option::none,
+            function = f,
+        });
+    }
+
+    pub func register_skip(case_name: string, tags: array<string>, reason: string)
+    {
+        _registry->add(CaseEntry{
+            name = case_name,
+            tags = tags,
+            skip_reason = option::value(reason),
+            before_each = option::none,
+            after_each = option::none,
+            function = func(){},
+        });
+    }
+
+    pub type Suite: struct{
+        pub name: string,
+        tags_buf: vec<string>,
+        before_fn: mut option<()=> void>,
+        after_fn: mut option<()=> void>,
+    }
+    {
+        pub func tag(self: Suite, t: string)=> Suite
+        {
+            if (!self.tags_buf->find(t)->is_value)
+                self.tags_buf->add(t);
+            return self;
+        }
+
+        pub func tags(self: Suite, ts: array<string>)=> Suite
+        {
+            for (let t : ts)
+                do self->tag(t);
+            return self;
+        }
+
+        pub func before_each(self: Suite, f: ()=> void)=> Suite
+        {
+            self.before_fn = option::value(f);
+            return self;
+        }
+
+        pub func after_each(self: Suite, f: ()=> void)=> Suite
+        {
+            self.after_fn = option::value(f);
+            return self;
+        }
+
+        pub func case(self: Suite, case_name: string, f: ()=> void)=> Suite
+        {
+            _registry->add(CaseEntry{
+                name = F"{self.name}.{case_name}",
+                tags = _merge_tags(self.tags_buf, []),
+                skip_reason = option::none,
+                before_each = self.before_fn,
+                after_each = self.after_fn,
+                function = f,
+            });
+            return self;
+        }
+
+        pub func case_tagged(self: Suite, case_name: string, extra_tags: array<string>, f: ()=> void)=> Suite
+        {
+            _registry->add(CaseEntry{
+                name = F"{self.name}.{case_name}",
+                tags = _merge_tags(self.tags_buf, extra_tags),
+                skip_reason = option::none,
+                before_each = self.before_fn,
+                after_each = self.after_fn,
+                function = f,
+            });
+            return self;
+        }
+
+        pub func skip(self: Suite, case_name: string, reason: string)=> Suite
+        {
+            _registry->add(CaseEntry{
+                name = F"{self.name}.{case_name}",
+                tags = _merge_tags(self.tags_buf, []),
+                skip_reason = option::value(reason),
+                before_each = self.before_fn,
+                after_each = self.after_fn,
+                function = func(){},
+            });
+            return self;
+        }
+    }
+
+    pub func suite(name: string)=> Suite
+    {
+        return Suite{
+            name = name,
+            tags_buf = []mut as vec<string>,
+            before_fn = mut option::none,
+            after_fn = mut option::none,
+        };
+    }
+
+    pub func format_duration(sec: real)=> string
+    {
+        if (sec < 1.0)
+        {
+            let ms_tenths = (sec * 10000.0 + 0.5) as int;
+            let whole = ms_tenths / 10;
+            let frac = ms_tenths % 10;
+            return F"{whole}.{frac} ms";
+        }
+        let s_hundredths = (sec * 100.0 + 0.5) as int;
+        let whole = s_hundredths / 100;
+        let frac = s_hundredths % 100;
+        let frac_str = frac < 10 ? F"0{frac}" | F"{frac}";
+        return F"{whole}.{frac_str} s";
+    }
+}

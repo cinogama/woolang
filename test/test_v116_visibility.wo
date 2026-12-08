@@ -1,0 +1,569 @@
+import pkg::std;
+
+import test_tool;
+
+namespace test_v116_visibility
+{
+    // -------------------------------------------------------------------------
+    // 1. Struct field visibility (`pub`/`internal`/`local`/default) &
+    //    STRUCT_FIELD `internal` vs CONSTRUCT `internal` scope asymmetry
+    // -------------------------------------------------------------------------
+    func test_struct_field_visibility_matrix()
+    {
+        let decl_src = @"
+            namespace mod_f
+            {
+                pub type Rec: pub struct{
+                    pub p: int,
+                    internal iv: int,
+                    local lv: int,
+                    dv: int,
+                };
+
+                pub func make_rec()=> Rec
+                {
+                    return Rec{ p = 10, iv = 20, lv = 30, dv = 40 };
+                }
+
+                pub type IntConstruct: internal struct{
+                    pub p: int,
+                    internal iv: int,
+                }
+                {
+                    pub func make()=> IntConstruct
+                    {
+                        return IntConstruct{ p = 1, iv = 2 };
+                    }
+                }
+            }
+        "@;
+        let vf = ("test_v116_vis/struct_decl.wo", decl_src);
+
+        // Outside mod_f: pub field ok; internal / local / default fields rejected
+        test::expect_cross_compile_ok("struct_field_pub_outside", [vf],
+            "test_v116_vis/sf_ok1.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                let r = mod_f::make_rec();
+                do r.p;
+            "@);
+
+        test::expect_cross_compile_fail("struct_field_internal_outside", [vf],
+            "test_v116_vis/sf_fail_iv.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                let r = mod_f::make_rec();
+                do r.iv;
+            "@);
+
+        test::expect_cross_compile_fail("struct_field_local_outside", [vf],
+            "test_v116_vis/sf_fail_lv.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                let r = mod_f::make_rec();
+                do r.lv;
+            "@);
+
+        test::expect_cross_compile_fail("struct_field_default_outside", [vf],
+            "test_v116_vis/sf_fail_dv.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                let r = mod_f::make_rec();
+                do r.dv;
+            "@);
+
+        // Inside reopened mod_f & child mod_f::sub: internal field ok, local/default still rejected
+        test::expect_cross_compile_ok("struct_field_internal_same_ns", [vf],
+            "test_v116_vis/sf_ok_ns.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                namespace mod_f
+                {
+                    let r = make_rec();
+                    do (r.p + r.iv);
+                }
+            "@);
+
+        test::expect_cross_compile_ok("struct_field_internal_child_ns", [vf],
+            "test_v116_vis/sf_ok_child.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                namespace mod_f::sub
+                {
+                    let r = mod_f::make_rec();
+                    do (r.p + r.iv);
+                }
+            "@);
+
+        test::expect_cross_compile_fail("struct_field_local_same_ns_other_file", [vf],
+            "test_v116_vis/sf_fail_lv_ns.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                namespace mod_f
+                {
+                    let r = make_rec();
+                    do r.lv;
+                }
+            "@);
+
+        test::expect_cross_compile_fail("struct_field_default_same_ns_other_file", [vf],
+            "test_v116_vis/sf_fail_dv_ns.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                namespace mod_f
+                {
+                    let r = make_rec();
+                    do r.dv;
+                }
+            "@);
+
+        // Asymmetry check:
+        // In enclosing `namespace mod_f`, reading `IntConstruct.iv` (internal field) is ALLOWED,
+        // while constructing `IntConstruct{ ... }` (internal construct) is REJECTED.
+        test::expect_cross_compile_ok("struct_internal_field_ok_in_enclosing_ns", [vf],
+            "test_v116_vis/sf_asym_read.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                namespace mod_f
+                {
+                    let ic = IntConstruct::make();
+                    do (ic.p + ic.iv);
+                }
+            "@);
+
+        test::expect_cross_compile_fail("struct_internal_construct_rejected_in_enclosing_ns", [vf],
+            "test_v116_vis/sf_asym_ctor_fail.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                namespace mod_f
+                {
+                    let ic = IntConstruct{ p = 1, iv = 2 };
+                    do ic;
+                }
+            "@);
+
+        // Inside `namespace mod_f::IntConstruct`, both construction and internal field access succeed
+        test::expect_cross_compile_ok("struct_internal_construct_ok_in_own_ns", [vf],
+            "test_v116_vis/sf_asym_ctor_ok.wo",
+            @"
+                import test_v116_vis::struct_decl;
+                namespace mod_f::IntConstruct
+                {
+                    let ic = IntConstruct{ p = 3, iv = 4 };
+                    do (ic.p + ic.iv);
+                }
+            "@);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. `internal`/`local`/`pub` conflicts, `using ns`, & reopened enum/union ns
+    // -------------------------------------------------------------------------
+    func test_internal_local_pub_conflicts_and_using()
+    {
+        // Same-file internal vs local collision
+        test::expect_compile_fail("same_file_internal_vs_local",
+            @"
+                namespace cf
+                {
+                    internal let x = 1;
+                    local let x = 2;
+                }
+            "@);
+
+        let base_ns = ("test_v116_vis/ns_base.wo", @"
+            namespace ns_mix
+            {
+                pub let p_val = 10;
+                internal let i_val = 20;
+                local let l_val = 30;
+            }
+            pub enum Color
+            {
+                pub Red = 1,
+                internal Secret = 2,
+                local Hidden = 3,
+            }
+            pub union Packet
+            {
+                pub Ping(int),
+                internal Debug(string),
+                local Raw(int),
+            }
+        "@);
+
+        // Cross-file internal vs local collision in the same namespace
+        test::expect_cross_compile_fail("cross_file_internal_vs_local", [base_ns],
+            "test_v116_vis/ns_col_il.wo",
+            @"
+                import test_v116_vis::ns_base;
+                namespace ns_mix
+                {
+                    local let i_val = 99;
+                }
+            "@);
+
+        // Cross-file internal vs internal collision in the same namespace
+        test::expect_cross_compile_fail("cross_file_internal_vs_internal", [base_ns],
+            "test_v116_vis/ns_col_ii.wo",
+            @"
+                import test_v116_vis::ns_base;
+                namespace ns_mix
+                {
+                    internal let i_val = 99;
+                }
+            "@);
+
+        // Cross-file local vs local in same namespace is ALLOWED
+        test::expect_cross_compile_ok("cross_file_local_vs_local_ok", [base_ns],
+            "test_v116_vis/ns_loc_ok.wo",
+            @"
+                import test_v116_vis::ns_base;
+                namespace ns_mix
+                {
+                    local let l_val = 300;
+                    do (l_val + i_val + p_val);
+                }
+            "@);
+
+        // Inner namespace local shadows outer namespace internal
+        test::expect_cross_compile_ok("inner_local_shadows_outer_internal", [base_ns],
+            "test_v116_vis/ns_shadow.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::ns_base;
+                namespace ns_mix::inner
+                {
+                    local let i_val = 777;
+                    assert(i_val == 777);
+                    assert(ns_mix::i_val == 20);
+                }
+            "@);
+
+        // `using ns_mix;` does NOT expose another file's local symbol
+        test::expect_cross_compile_fail("using_does_not_leak_other_file_local", [base_ns],
+            "test_v116_vis/ns_using_leak.wo",
+            @"
+                import test_v116_vis::ns_base;
+                using ns_mix;
+                do l_val;
+            "@);
+
+        // `using ns_mix;` exposes pub outside and internal inside reopened ns_mix::child
+        test::expect_cross_compile_ok("using_exposes_pub_and_internal_in_scope", [base_ns],
+            "test_v116_vis/ns_using_ok.wo",
+            @"
+                import test_v116_vis::ns_base;
+                namespace ns_mix::child
+                {
+                    using ns_mix;
+                    do (p_val + i_val);
+                }
+            "@);
+
+        // Positive cross-file access to `internal` enum/union items inside reopened eponymous ns & child ns
+        test::expect_cross_compile_ok("reopen_enum_union_ns_internal_items_ok", [base_ns],
+            "test_v116_vis/ns_reopen_eu.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::ns_base;
+                namespace Color
+                {
+                    let s = Secret;
+                    assert(s as int == 2);
+                }
+                namespace Color::sub
+                {
+                    let s2 = Color::Secret;
+                    assert(s2 as int == 2);
+                }
+                namespace Packet
+                {
+                    let d = Debug("ok");
+                    do d;
+                }
+                namespace Packet::sub
+                {
+                    let d2 = Packet::Debug("sub");
+                    do d2;
+                }
+            "@);
+
+        // Cross-file `local` enum/union items still rejected even inside reopened eponymous ns
+        test::expect_cross_compile_fail("reopen_enum_ns_local_item_rejected", [base_ns],
+            "test_v116_vis/ns_reopen_e_loc.wo",
+            @"
+                import test_v116_vis::ns_base;
+                namespace Color
+                {
+                    do Hidden;
+                }
+            "@);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. `export import` transitive visibility & pub alias over local target
+    // -------------------------------------------------------------------------
+    func test_export_import_transitive_visibility()
+    {
+        let base_vf = ("test_v116_vis/exp_base.wo", @"
+            namespace exp_ns
+            {
+                local let secret_seed = 41;
+                local func helper()=> int { return secret_seed + 1; }
+
+                pub alias exposed_helper = helper;
+                pub type OpenToken: pub int;
+                pub type ClosedToken: int;
+                internal let internal_tag = 7;
+
+                pub func make_closed(v: int)=> ClosedToken { return v as ClosedToken; }
+            }
+        "@);
+
+        let mid_vf = ("test_v116_vis/exp_mid.wo", @"
+            export import test_v116_vis::exp_base;
+        "@);
+
+        // Top file imports only mid -> sees pub alias over local target, OpenToken ctor, and internal inside reopened ns
+        test::expect_cross_compile_ok("export_import_pub_and_internal_ok", [base_vf, mid_vf],
+            "test_v116_vis/exp_top_ok.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::exp_mid;
+                assert(exp_ns::exposed_helper() == 42);
+                let ot = 5 as exp_ns::OpenToken;
+                assert(ot as int == 5);
+                let ct = exp_ns::make_closed(9);
+                assert(ct as int == 9);
+                namespace exp_ns
+                {
+                    assert(internal_tag == 7);
+                }
+            "@);
+
+        // Top file cannot reach base's local symbol directly
+        test::expect_cross_compile_fail("export_import_hides_local", [base_vf, mid_vf],
+            "test_v116_vis/exp_top_fail_loc.wo",
+            @"
+                import test_v116_vis::exp_mid;
+                do exp_ns::helper();
+            "@);
+
+        // Top file cannot construct ClosedToken with `as`
+        test::expect_cross_compile_fail("export_import_preserves_closed_construct", [base_vf, mid_vf],
+            "test_v116_vis/exp_top_fail_ctor.wo",
+            @"
+                import test_v116_vis::exp_mid;
+                do (1 as exp_ns::ClosedToken);
+            "@);
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Generic & alias constructibility, `operator as`, and function-scope types
+    // -------------------------------------------------------------------------
+    func test_generic_and_alias_constructibility()
+    {
+        let gen_vf = ("test_v116_vis/gen_decl.wo", @"
+            namespace gmod
+            {
+                pub type ClosedBox<T>: struct{ pub v: T };
+                pub type InternalBox<T>: internal struct{ pub v: T };
+                pub type OpenBox<T>: pub struct{ pub v: T };
+
+                pub union OptClosed<T>
+                {
+                    pub None,
+                    pub Some(T),
+                }
+                pub union pub OptOpen<T>
+                {
+                    pub None,
+                    pub Some(T),
+                }
+                pub union internal OptInt<T>
+                {
+                    pub None,
+                    pub Some(T),
+                }
+
+                pub enum internal EInt
+                {
+                    pub A = 1,
+                    pub B = 2,
+                }
+
+                pub type ClosedInt: int;
+                pub alias OpenAliasToClosed: ClosedInt;
+                pub type DerivedFromClosed: pub ClosedInt;
+                pub func make_closed_int(v: int)=> ClosedInt { return v as ClosedInt; }
+
+                pub type SrcWithCast: pub struct{ pub raw_v: int }
+                {
+                    pub func operator as(self: SrcWithCast)=> ClosedInt
+                    {
+                        return self.raw_v as ClosedInt;
+                    }
+                }
+            }
+        "@);
+
+        // Generic struct constructibility
+        test::expect_cross_compile_ok("gen_open_box_deduced_ok", [gen_vf],
+            "test_v116_vis/g_open.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::gen_decl;
+                let b = gmod::OpenBox{ v = 123 };
+                assert(b.v == 123);
+            "@);
+
+        test::expect_cross_compile_fail("gen_closed_box_rejected", [gen_vf],
+            "test_v116_vis/g_closed.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                let b = gmod::ClosedBox{ v = 123 };
+                do b;
+            "@);
+
+        test::expect_cross_compile_fail("gen_internal_box_rejected_in_parent", [gen_vf],
+            "test_v116_vis/g_int_fail.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                namespace gmod
+                {
+                    let b = InternalBox{ v = 123 };
+                    do b;
+                }
+            "@);
+
+        test::expect_cross_compile_ok("gen_internal_box_ok_in_own_ns", [gen_vf],
+            "test_v116_vis/g_int_ok.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::gen_decl;
+                namespace gmod::InternalBox
+                {
+                    let b = InternalBox{ v = 123 };
+                    assert(b.v == 123);
+                }
+            "@);
+
+        // Generic union constructibility: `as` vs `:` type-mark
+        test::expect_cross_compile_fail("gen_union_closed_as_rejected", [gen_vf],
+            "test_v116_vis/gu_closed_as.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                let x = gmod::OptClosed::None as gmod::OptClosed<int>;
+                do x;
+            "@);
+
+        test::expect_cross_compile_ok("gen_union_closed_typemark_ok", [gen_vf],
+            "test_v116_vis/gu_closed_tm.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                let x = gmod::OptClosed::None: gmod::OptClosed<int>;
+                let y = gmod::OptClosed::Some(7): gmod::OptClosed<int>;
+                do x;
+                do y;
+            "@);
+
+        test::expect_cross_compile_ok("gen_union_open_as_ok", [gen_vf],
+            "test_v116_vis/gu_open_as.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                let x = gmod::OptOpen::None as gmod::OptOpen<int>;
+                do x;
+            "@);
+
+        test::expect_cross_compile_fail("gen_union_internal_as_rejected_outside", [gen_vf],
+            "test_v116_vis/gu_int_fail.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                namespace gmod
+                {
+                    let x = OptInt::None as OptInt<int>;
+                    do x;
+                }
+            "@);
+
+        test::expect_cross_compile_ok("gen_union_internal_as_ok_in_own_ns", [gen_vf],
+            "test_v116_vis/gu_int_ok.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                namespace gmod::OptInt
+                {
+                    let x = OptInt::None as OptInt<int>;
+                    do x;
+                }
+            "@);
+
+        // `pub enum internal EInt`: rejected outside, allowed inside reopened `namespace gmod::EInt`
+        test::expect_cross_compile_fail("enum_internal_cast_rejected_outside", [gen_vf],
+            "test_v116_vis/ge_fail.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                do (1 as gmod::EInt);
+            "@);
+
+        test::expect_cross_compile_ok("enum_internal_cast_ok_in_own_ns", [gen_vf],
+            "test_v116_vis/ge_ok.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::gen_decl;
+                namespace gmod::EInt
+                {
+                    let e = 2 as EInt;
+                    assert(e == B);
+                }
+            "@);
+
+        // Constructibility through type alias, typeof, derived type, and operator as
+        test::expect_cross_compile_fail("alias_cannot_bypass_closed_construct", [gen_vf],
+            "test_v116_vis/ga_bypass.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                do (1 as gmod::OpenAliasToClosed);
+            "@);
+
+        test::expect_cross_compile_fail("typeof_cannot_bypass_closed_construct", [gen_vf],
+            "test_v116_vis/gt_bypass.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                let sample = gmod::make_closed_int(1);
+                do (2 as typeof(sample));
+            "@);
+
+        test::expect_cross_compile_ok("derived_pub_from_closed_accepts_base_int", [gen_vf],
+            "test_v116_vis/gd_ok.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::gen_decl;
+                let base = gmod::make_closed_int(55);
+                let drv = (base as int) as gmod::DerivedFromClosed;
+                assert(drv as int == 55);
+            "@);
+
+        test::expect_cross_compile_fail("operator_as_still_checks_target_constructibility", [gen_vf],
+            "test_v116_vis/gop_as_fail.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                let src = gmod::SrcWithCast{ raw_v = 9 };
+                do (src as gmod::ClosedInt);
+            "@);
+
+        // Function-scope type & alias declarations
+        type FnLocalInt: internal int;
+        alias FnPair: (FnLocalInt, int);
+
+        let v = (7 as FnLocalInt, 2): FnPair;
+        test::expect_eq(v.0 as int, 7);
+        test::expect_eq(v.1, 2);
+    }
+}
+
+do test::suite("test_v116_visibility")
+    ->tags(["unit", "v1.16"])
+    ->case("struct_field_visibility_matrix", test_v116_visibility::test_struct_field_visibility_matrix)
+    ->case("internal_local_pub_conflicts_and_using", test_v116_visibility::test_internal_local_pub_conflicts_and_using)
+    ->case("export_import_transitive_visibility", test_v116_visibility::test_export_import_transitive_visibility)
+    ->case("generic_and_alias_constructibility", test_v116_visibility::test_generic_and_alias_constructibility);

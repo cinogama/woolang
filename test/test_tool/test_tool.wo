@@ -1,88 +1,38 @@
-import pkg::std;
-import pkg::std::debug;
+export import core;
+export import assert;
+export import compiler;
+export import runner;
 
-import pkg::iterator;
+// Backward-compatible global test_tool facade for existing test modules.
 
-type test_func_pair: struct{
-    name: string,
-    function: ()=> void,
-};
-let test_function_set = []mut as vec<test_func_pair>;
-let mut test_success_count = 0, mut test_failed_count = 0;
-
-pub func test_function(func_name:string, test_func:()=> void)
+pub func test_function(func_name: string, test_func: ()=> void)
 {
-    test_function_set->add(test_func_pair{
-            name = func_name,
-            function = test_func,
-        });
+    test::register(func_name, test_func);
 }
 
-pub func execute_all_test()
+pub func test_function_tagged(func_name: string, tags: array<string>, test_func: ()=> void)
 {
-    let mut i = 0;
-    while (i < test_function_set->len())
-    {
-        test_success_count = 0;
-        test_failed_count = 0;
-        std::println("===================== Testing:", test_function_set[i].name, "=====================");
-
-        test_function_set[i].function();
-
-        std::println("Passed:", test_success_count);
-        if (test_failed_count != 0)
-        {
-            std::println("Failed:", test_failed_count);
-            std::panic(F"This test case: `{test_function_set[i].name}` has been failed...");
-        }
-
-        i += 1;
-    }
+    test::register_tagged(func_name, tags, test_func);
 }
 
-local func _test_compare<T>(a: T, b :T)
+pub func execute_all_test()=> int
 {
-    if (a is string)
-        return a == b;
-    else
-        return std::is_same(a, b);
+    return test::run_cli();
 }
 
 pub func print_traceback()
 {
-    let result = std::debug::traceback(9 + 3);
-    for (let (n, t) : result->iter |> iterator::skip(3) |> iterator::enumerate |> iterator::take(8))
-    {
-        std::println(F"{n}:", t->to_string);
-    }
-    if (result->len >= 9)
-        std::println("...");
+    test::print_traceback_from(3);
 }
 
 pub func test_equal<T>(a: T, b: T)
 {
-    let result = _test_compare(a, b);
-
-    if(result)
-        test_success_count += 1;
-    else
-    {
-        test_failed_count += 1;
-        std::println("Test fail:", a, " != ", b, ",but it should be equal.");
-        print_traceback();
-    }
+    test::expect_eq(a, b);
 }
 
 pub func test_assure(a: bool)
 {
-    if (a)
-        test_success_count += 1;
-    else
-    {
-        test_failed_count += 1;
-        std::println("Test fail:", a, " is not true..");
-        print_traceback();
-    }
+    test::assure(a);
 }
 
 pub let test_assure_const<Expr: bool> = \ = test_assure(Expr);;

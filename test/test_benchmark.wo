@@ -218,4 +218,4 @@ namespace test_benchmark
     }
 }
 
-test_function("test_benchmark.main", test_benchmark::main);
+test_function_tagged("test_benchmark.main", ["bench", "slow"], test_benchmark::main);

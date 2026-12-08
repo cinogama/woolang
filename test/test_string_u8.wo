@@ -99,6 +99,7 @@ namespace test_string_u8
             ->> \_ = thread::create(
                 func()
                 {
+                    let mut local_ok = 0;
                     for (let mut r = 0; r < 1000; r += 1)
                     {
                         let bad_ch_set = F"你好世界"->cchars;
@@ -107,20 +108,22 @@ namespace test_string_u8
                             ->> \idx = bad_ch_set[idx];
                             ->  cstr;
                         
-                        test_assure(badstr_r->len <= 7);
-                        test_equal(badstr_r as string->len, badstr_r->chars as array<char>->len);
-                        test_assure(badstr_r as string->len <= badstr_r->cchars as array<cchar>->len);
+                        if (badstr_r->len <= 7) local_ok += 1; else test_assure(false);
+                        if (badstr_r as string->len == badstr_r->chars as array<char>->len) local_ok += 1; else test_assure(false);
+                        if (badstr_r as string->len <= badstr_r->cchars as array<cchar>->len) local_ok += 1; else test_assure(false);
                         
                         std::print(badstr_r, "");
 
                         for (let mut i = 0; i < badstr_r->len; i += 1)
                             std::print(badstr_r[i], "");
                     }
+                    test::record_pass_n(local_ok);
                 });
             ->> \t = t->wait;
             ->> \_ = thread::create(
                 func()
                 {
+                    let mut local_ok = 0;
                     for (let mut r = 0; r < 100000; r += 1)
                     {
                         let bad_ch_set = F"你好世界"->cchars;
@@ -129,10 +132,11 @@ namespace test_string_u8
                             ->> \idx = bad_ch_set[idx];
                             ->  cstr;
                         
-                        test_assure(badstr_r->len <= 7);
-                        test_equal(badstr_r as string->len, badstr_r->chars as array<char>->len);
-                        test_assure(badstr_r as string->len <= badstr_r->cchars as array<cchar>->len);
+                        if (badstr_r->len <= 7) local_ok += 1; else test_assure(false);
+                        if (badstr_r as string->len == badstr_r->chars as array<char>->len) local_ok += 1; else test_assure(false);
+                        if (badstr_r as string->len <= badstr_r->cchars as array<cchar>->len) local_ok += 1; else test_assure(false);
                     }
+                    test::record_pass_n(local_ok);
                 });
             ->> \t = t->wait;
             ;
@@ -209,4 +213,4 @@ namespace test_string_u8
     }
 }
 
-test_function("test_string_u8.main", test_string_u8::main);
+test_function_tagged("test_string_u8.main", ["stress", "slow"], test_string_u8::main);

@@ -1,6 +1,6 @@
 import pkg::std;
 import pkg::dumpling;
-import smoke_v116_tool;
+import test_tool;
 
 /* REPL echo of aggregate values.
 
@@ -12,7 +12,7 @@ import smoke_v116_tool;
    is a part read out of an array or a dict unless it is a primitive; reading
    into a value takes it as what its type says, not as the box it came in. */
 
-namespace smoke_v116_repl
+namespace test_repl
 {
     func test_scalars()
     {
@@ -185,4 +185,4 @@ namespace smoke_v116_repl
     }
 }
 
-test_function("smoke_v116_repl.main", smoke_v116_repl::main);
+test_function("test_repl.main", test_repl::main);

@@ -1,0 +1,475 @@
+import pkg::std;
+import pkg::math;
+
+import test_tool;
+
+namespace test_irv2_opt
+{
+    // -------------------------------------------------------------------------
+    // 1. Tail-recursion elimination & cyclic parameter swaps
+    // -------------------------------------------------------------------------
+    func tail_sum(n: int, acc: int)=> int
+    {
+        if (n <= 0)
+            return acc;
+        return tail_sum(n - 1, acc + n);
+    }
+
+    func tail_fib(n: int, a: int, b: int)=> int
+    {
+        if (n == 0)
+            return a;
+        return tail_fib(n - 1, b, a + b);
+    }
+
+    func tail_rot3(n: int, a: int, b: int, c: int)=> (int, int, int)
+    {
+        if (n == 0)
+            return (a, b, c);
+        return tail_rot3(n - 1, b, c, a);
+    }
+
+    func tail_gcd(a: int, b: int)=> int
+    {
+        if (b == 0)
+            return a;
+        return tail_gcd(b, a % b);
+    }
+
+    func mixed_tail_nontail(n: int, acc: int)=> int
+    {
+        if (n <= 0)
+            return acc;
+        if (n % 2 == 0)
+            return mixed_tail_nontail(n / 2, acc + 1);
+        return 10 + mixed_tail_nontail(n - 1, acc);
+    }
+
+    func test_tail_recursion_and_param_cycles()
+    {
+        // Deep self-tail-recursion
+        test::expect_eq(tail_sum(50000, 0), 1250025000);
+
+        // 2-way shift (a, b) -> (b, a + b)
+        test::expect_eq(tail_fib(0, 0, 1), 0);
+        test::expect_eq(tail_fib(1, 0, 1), 1);
+        test::expect_eq(tail_fib(10, 0, 1), 55);
+        test::expect_eq(tail_fib(40, 0, 1), 102334155);
+
+        // 3-way cyclic parameter swap (parallel copy cycle stress)
+        let (r0a, r0b, r0c) = tail_rot3(0, 10, 20, 30);
+        test::expect_seq_eq([r0a, r0b, r0c], [10, 20, 30]);
+        let (r1a, r1b, r1c) = tail_rot3(1, 10, 20, 30);
+        test::expect_seq_eq([r1a, r1b, r1c], [20, 30, 10]);
+        let (r2a, r2b, r2c) = tail_rot3(2, 10, 20, 30);
+        test::expect_seq_eq([r2a, r2b, r2c], [30, 10, 20]);
+        let (r3a, r3b, r3c) = tail_rot3(30001, 10, 20, 30);
+        test::expect_seq_eq([r3a, r3b, r3c], [20, 30, 10]);
+
+        // Modulo swap
+        test::expect_eq(tail_gcd(1071, 462), 21);
+        test::expect_eq(tail_gcd(270, 192), 6);
+
+        // Mixed tail and non-tail arms in the same function
+        // 7 -> 10 + f(6,0) -> f(3,1) -> 10 + f(2,1) -> f(1,2) -> 10 + f(0,2) = 32
+        test::expect_eq(mixed_tail_nontail(7, 0), 32);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Loop rotation & SSA out-of-SSA (param coalescing / direct write / copy hoisting)
+    // -------------------------------------------------------------------------
+    func diamond_swap(cond: bool, x0: int, y0: int)=> (int, int)
+    {
+        let mut x = x0;
+        let mut y = y0;
+        if (cond)
+        {
+            let t = x;
+            x = y;
+            y = t + 1;
+        }
+        else
+        {
+            let t = y;
+            y = x;
+            x = t + 2;
+        }
+        return (x, y);
+    }
+
+    func test_loop_rotation_and_ssa_out()
+    {
+        // Side-effecting condition: 0, 1, and multi iterations
+        let run_while_trace = func(limit: int)=> (int, array<int>)
+        {
+            let cond_evals = std::mutable::create(0);
+            let body_log = []mut as vec<int>;
+            let check = func()=> bool
+            {
+                let cur = cond_evals->get();
+                cond_evals->set(cur + 1);
+                return cur < limit;
+            };
+            while (check())
+                body_log->add(cond_evals->get());
+            return (cond_evals->get(), body_log->unsafe::cast:<array<int>>());
+        };
+
+        let (c0, b0) = run_while_trace(0);
+        test::expect_eq(c0, 1);
+        test::expect_seq_eq(b0, []);
+
+        let (c1, b1) = run_while_trace(1);
+        test::expect_eq(c1, 2);
+        test::expect_seq_eq(b1, [1]);
+
+        let (c5, b5) = run_while_trace(5);
+        test::expect_eq(c5, 6);
+        test::expect_seq_eq(b5, [1, 2, 3, 4, 5]);
+
+        // Loop-carried multi-variable cyclic swap + nested break/continue
+        let mut a = 1;
+        let mut b = 2;
+        let mut c = 3;
+        let mut hits = 0;
+        outer@ for (let mut i = 0; i < 6; i += 1)
+        {
+            for (let mut j = 0; j < 4; j += 1)
+            {
+                if (j == 1)
+                    continue;
+                if (i == 4 && j == 2)
+                    break outer;
+                let na = b;
+                let nb = c;
+                let nc = a + i;
+                a = na;
+                b = nb;
+                c = nc;
+                hits += 1;
+            }
+        }
+        // i=0..3: 3 hits each (j=0,2,3) -> 12; i=4: j=0 -> 1, j=1 skip, j=2 break outer -> total 13
+        test::expect_eq(hits, 13);
+        // Verify deterministic reference replay
+        let mut ra = 1;
+        let mut rb = 2;
+        let mut rc = 3;
+        let steps = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4];
+        for (let iv : steps)
+        {
+            let na = rb;
+            let nb = rc;
+            let nc = ra + iv;
+            ra = na;
+            rb = nb;
+            rc = nc;
+        }
+        test::expect_seq_eq([a, b, c], [ra, rb, rc]);
+
+        // Diamond CFG interdependent assignments (copy hoisting / direct write)
+        let (dx1, dy1) = diamond_swap(true, 10, 20);
+        test::expect_eq(dx1, 20);
+        test::expect_eq(dy1, 11);
+        let (dx2, dy2) = diamond_swap(false, 10, 20);
+        test::expect_eq(dx2, 22);
+        test::expect_eq(dy2, 10);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Function inlining (leaf, multi-return, defer, aggregates, chains, SCC)
+    // -------------------------------------------------------------------------
+    type PairBox: pub struct{
+        pub lo: int,
+        pub hi: int,
+    };
+
+    union InlineTag
+    {
+        Zero,
+        Val(int),
+    }
+
+    func inline_clamp(v: int, lo: int, hi: int)=> int
+    {
+        if (v < lo) return lo;
+        if (v > hi) return hi;
+        return v;
+    }
+
+    func inline_leaf(x: int)=> int { return x * 3 + 1; }
+    func inline_mid(x: int)=> int { return inline_leaf(x) + 2; }
+    func inline_top(x: int)=> int { return inline_mid(x) * 2; }
+
+    func inline_with_defer(log: vec<int>, tag: int)=> int
+    {
+        log->add(tag);
+        defer { log->add(-tag); };
+        if (tag > 5)
+            return tag * 10;
+        return tag + 1;
+    }
+
+    func inline_make_pair(x: int)=> PairBox
+    {
+        return PairBox{ lo = x - 1, hi = x + 1 };
+    }
+
+    func inline_make_tag(x: int)=> InlineTag
+    {
+        return x == 0 ? InlineTag::Zero | InlineTag::Val(x);
+    }
+
+    func scc_even(n: int)=> bool
+    {
+        if (n == 0) return true;
+        return scc_odd(n - 1);
+    }
+
+    func scc_odd(n: int)=> bool
+    {
+        if (n == 0) return false;
+        return scc_even(n - 1);
+    }
+
+    func test_inlining_semantics()
+    {
+        test::expect_eq(inline_clamp(-5, 0, 10), 0);
+        test::expect_eq(inline_clamp(5, 0, 10), 5);
+        test::expect_eq(inline_clamp(25, 0, 10), 10);
+
+        // Chained inlining: ((4*3+1)+2)*2 = 30
+        test::expect_eq(inline_top(4), 30);
+
+        // Inlined callee with defer must preserve exact LIFO ordering across calls
+        let log = []mut as vec<int>;
+        let a = inline_with_defer(log, 3);
+        let b = inline_with_defer(log, 7);
+        test::expect_eq(a, 4);
+        test::expect_eq(b, 70);
+        test::expect_vec_eq(log, [3, -3, 7, -7]);
+
+        // Aggregate & union returning callees
+        let pb = inline_make_pair(10);
+        test::expect_eq(pb.lo, 9);
+        test::expect_eq(pb.hi, 11);
+
+        match (inline_make_tag(0))
+        {
+        Zero? test::assure(true);
+        Val(_)? test::assure(false);
+        }
+        match (inline_make_tag(12))
+        {
+        Zero? test::assure(false);
+        Val(v)? test::expect_eq(v, 12);
+        }
+
+        // Mutual recursion SCC
+        test::expect_true(scc_even(0), "0 is even");
+        test::expect_false(scc_odd(0), "0 is not odd");
+        test::expect_true(scc_even(42), "42 is even");
+        test::expect_true(scc_odd(43), "43 is odd");
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Simplify, DCE, Sinking, Load-Box Fusion, Branch Fusion
+    // -------------------------------------------------------------------------
+    type MixedFields: pub struct{
+        pub i: int,
+        pub r: real,
+        pub b: bool,
+        pub s: string,
+    };
+
+    func collect_dyn(...)=> array<dynamic> { return ...; }
+
+    func cmp_all_branches(a: int, b: int)=> array<bool>
+    {
+        let mut eq_r = false;
+        if (a == b) eq_r = true;
+        let mut ne_r = false;
+        if (a != b) ne_r = true;
+        let mut lt_r = false;
+        if (a < b) lt_r = true;
+        let mut le_r = false;
+        if (a <= b) le_r = true;
+        let mut gt_r = false;
+        if (a > b) gt_r = true;
+        let mut ge_r = false;
+        if (a >= b) ge_r = true;
+        return [eq_r, ne_r, lt_r, le_r, gt_r, ge_r];
+    }
+
+    func test_simplify_dce_sinking_fusion()
+    {
+        // Simplify: constant folding & constant branch pruning
+        let folded = (10 + 20) * 3 - 5;
+        test::expect_eq(folded, 85);
+        let pruned = (2 + 2 == 4) ? "yes" | "no";
+        test::expect_eq(pruned, "yes");
+
+        // DCE & Sinking must preserve side effects and ordering
+        let events = []mut as vec<int>;
+        let bump = func(v: int)=> int
+        {
+            events->add(v);
+            return v * 2;
+        };
+        // Discarded result with observable side effect
+        do bump(1);
+        let kept = bump(2);
+        do bump(3);
+        test::expect_eq(kept, 4);
+        test::expect_vec_eq(events, [1, 2, 3]);
+
+        // Sinking must not move a read past a mutation of the same mutable variable
+        let mut m = 10;
+        let snapshot = m + 1;
+        m = 99;
+        let pair = (snapshot, m);
+        test::expect_eq(pair.0, 11);
+        test::expect_eq(pair.1, 99);
+
+        // DCE must not eliminate a trapping division whose result is unused
+        test::expect_panic("dce_preserves_div_zero_trap", func()
+        {
+            let mut z = 0;
+            let unused = 100 / z;
+            do unused;
+            z = 1;
+        });
+
+        // Load-box fusion: struct fields directly boxed into dynamic / option / array / variadic
+        let mf = MixedFields{ i = 77, r = 2.25, b = true, s = "box" };
+        let di = mf.i as dynamic;
+        let dr = mf.r as dynamic;
+        let db = mf.b as dynamic;
+        let ds = mf.s as dynamic;
+        test::expect_true(di is int && di as int == 77, "load-box int");
+        test::expect_true(dr is real && math::abs(dr as real - 2.25) < 0.000000001, "load-box real");
+        test::expect_true(db is bool && db as bool == true, "load-box bool");
+        test::expect_true(ds is string && ds as string == "box", "load-box string");
+
+        let dyn_arr = [mf.i as dynamic, mf.r as dynamic, mf.b as dynamic, mf.s as dynamic];
+        test::expect_eq(dyn_arr[0] as int, 77);
+        test::expect_near(dyn_arr[1] as real, 2.25, 0.000000001);
+        test::expect_eq(dyn_arr[2] as bool, true);
+        test::expect_eq(dyn_arr[3] as string, "box");
+
+        let var_boxed = collect_dyn(mf.i, mf.r, mf.b, mf.s);
+        test::expect_eq(var_boxed[0] as int, 77);
+        test::expect_near(var_boxed[1] as real, 2.25, 0.000000001);
+        test::expect_eq(var_boxed[2] as bool, true);
+        test::expect_eq(var_boxed[3] as string, "box");
+
+        // Branch fusion: all 6 signed integer comparisons at extreme boundaries
+        let i64_max = 9223372036854775807;
+        let i64_min = -9223372036854775807 - 1;
+
+        test::expect_seq_eq(cmp_all_branches(i64_min, i64_max), [false, true, true, true, false, false]);
+        test::expect_seq_eq(cmp_all_branches(i64_max, i64_min), [false, true, false, false, true, true]);
+        test::expect_seq_eq(cmp_all_branches(i64_min, i64_min), [true, false, false, true, false, true]);
+        test::expect_seq_eq(cmp_all_branches(i64_max, i64_max), [true, false, false, true, false, true]);
+        test::expect_seq_eq(cmp_all_branches(-1, 0), [false, true, true, true, false, false]);
+        test::expect_seq_eq(cmp_all_branches(0, -1), [false, true, false, false, true, true]);
+        test::expect_seq_eq(cmp_all_branches(0, 0), [true, false, false, true, false, true]);
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Four-mode consistency: src/interp, src/jit, bin/interp, bin/jit
+    // -------------------------------------------------------------------------
+    func test_interp_jit_bytecode_four_mode_consistency()
+    {
+        let program_src = @"
+            import pkg::std;
+            import pkg::math;
+
+            type Ops: pub struct{
+                pub add1: (int)=> int,
+                pub abs_i: (int)=> int,
+            };
+
+            union Res
+            {
+                Ok(int),
+                Err(string),
+            }
+
+            func inc(x: int)=> int { return x + 1; }
+
+            let CONST_OPS = Ops{
+                add1 = inc,
+                abs_i = math::abs:<int>,
+            };
+
+            func tail_fib(n: int, a: int, b: int)=> int
+            {
+                if (n == 0) return a;
+                return tail_fib(n - 1, b, a + b);
+            }
+
+            func var_sum(head: int, ...)=> int
+            {
+                let mut s = head;
+                for (let x : ...)
+                    s += x as int;
+                return s;
+            }
+
+            extern func run_digest()=> string
+            {
+                let fib20 = tail_fib(20, 0, 1);
+
+                // Closure + mutable cell
+                let acc = std::mutable::create(10);
+                let bump = func(k: int)=> int { acc->set(acc->get() + k); return acc->get(); };
+                let c1 = bump(5);
+                let c2 = bump(7);
+
+                // Spread + variadic
+                let tup = (1, 2, 3, 4);
+                let sp = var_sum(100, tup...);
+
+                // const_struct + extern closure
+                let cs = CONST_OPS.add1(40) + CONST_OPS.abs_i(-9);
+
+                // Union + dynamic boxing
+                let r = Res::Ok(fib20 + c1 + c2 + sp + cs);
+                let mut total = 0;
+                match (r)
+                {
+                Ok(v)? total = v;
+                Err(_)? total = -1;
+                }
+                let boxed = total as dynamic;
+                let check_int = boxed is int;
+
+                // Signed boundary branch
+                let i64_min = -9223372036854775807 - 1;
+                let cmp_ok = i64_min < 0 && !(i64_min > 0);
+
+                return F"{fib20}|{c1}|{c2}|{sp}|{cs}|{boxed as int}|{check_int}|{cmp_ok}";
+            }
+        "@;
+
+        let expected = "6765|15|22|110|50|6962|true|true";
+        test::compile_and_run_all_modes:<string>(
+            "irv2_four_mode",
+            "test_irv2_opt/four_mode.wo",
+            program_src,
+            "run_digest",
+            func(mode_label: string, actual: string)
+            {
+                test::expect_eq_msg(actual, expected, mode_label);
+            });
+    }
+}
+
+do test::suite("test_irv2_opt")
+    ->tags(["unit", "irv2", "opt"])
+    ->case("tail_recursion_and_param_cycles", test_irv2_opt::test_tail_recursion_and_param_cycles)
+    ->case("loop_rotation_and_ssa_out", test_irv2_opt::test_loop_rotation_and_ssa_out)
+    ->case("inlining_semantics", test_irv2_opt::test_inlining_semantics)
+    ->case("simplify_dce_sinking_fusion", test_irv2_opt::test_simplify_dce_sinking_fusion)
+    ->case("interp_jit_bytecode_four_mode_consistency", test_irv2_opt::test_interp_jit_bytecode_four_mode_consistency);

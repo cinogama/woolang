@@ -1,11 +1,11 @@
 import pkg::std;
-import smoke_v116_tool;
-import smoke_v116_internal_a;
+import test_tool;
+import test_internal_a;
 
 /* `internal` access (dev_1.16), consumer side. The symbols are
-   declared in smoke_v116_internal_a.wo. */
+   declared in test_internal_a.wo. */
 
-namespace smoke_v116_internal
+namespace test_internal
 {
     pub func compute()=> int
     {
@@ -36,7 +36,7 @@ namespace smoke_v116_internal
     }
 }
 
-namespace smoke_v116_internal::deeper
+namespace test_internal::deeper
 {
     pub func compute_deep()=> int
     {
@@ -46,15 +46,15 @@ namespace smoke_v116_internal::deeper
     }
 }
 
-namespace smoke_v116_internal_consumer
+namespace test_internal_consumer
 {
     pub func main()
     {
-        test_equal(smoke_v116_internal::compute(), 42);
-        test_equal(smoke_v116_internal::compute_inner(7), 7);
-        test_equal(smoke_v116_internal::deeper::compute_deep(), 42);
+        test_equal(test_internal::compute(), 42);
+        test_equal(test_internal::compute_inner(7), 7);
+        test_equal(test_internal::deeper::compute_deep(), 42);
     }
 }
 
-test_function("smoke_v116_internal.a", smoke_v116_internal::main_internal);
-test_function("smoke_v116_internal.b", smoke_v116_internal_consumer::main);
+test_function("test_internal.a", test_internal::main_internal);
+test_function("test_internal.b", test_internal_consumer::main);

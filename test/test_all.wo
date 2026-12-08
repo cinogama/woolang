@@ -46,6 +46,23 @@ import test_parser_coverage;
 import test_type_coverage;
 import test_ir_coverage;
 import test_utf8_coverage;
+import test_syntax;
+import test_token_type;
+import test_value_alias;
+import test_local_a;
+import test_local_b;
+import test_internal_a;
+import test_internal_b;
+import test_construct_a;
+import test_construct_b;
+import test_negative;
+import test_repl;
+
+// IRv2 (WooRT) and dev_1.16 focused suites.
+import test_irv2_codegen;
+import test_irv2_opt;
+import test_v116_visibility;
+import test_v116_alias_parser;
 
 /*                                       */
 ///////////////////////////////////////////
@@ -64,11 +81,11 @@ func test()
 
     std::println("Unit-test begin!");
 
-    std::sleep(1.);
-
-    execute_all_test();
+    return test::run_cli();
 }
 
 /*                                       */
 
-test();
+if (test() != 0)
+    std::panic("Unit-test failed.");
+
