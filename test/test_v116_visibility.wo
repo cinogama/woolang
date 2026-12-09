@@ -394,9 +394,11 @@ namespace test_v116_visibility
 
                 pub type ClosedInt: int;
                 pub type ClosedDyn: dynamic;
+                pub type OpenDyn: pub dynamic;
                 pub alias OpenAliasToClosed: ClosedInt;
                 pub type DerivedFromClosed: pub ClosedInt;
                 pub func make_closed_int(v: int)=> ClosedInt { return v as ClosedInt; }
+                pub func make_open_dyn(v: int)=> OpenDyn { return v as dynamic as OpenDyn; }
 
                 pub type SrcWithCast: pub struct{ pub raw_v: int }
                 {
@@ -590,14 +592,28 @@ namespace test_v116_visibility
                 do (src as gmod::ClosedInt);
             "@);
 
-        // Type-assertion `:` is NOT construction (allowed on non-constructible types),
-        // while `as` IS construction (rejected).
+        // `as` constructs: a closed type is rejected outside its file. Constructing is the
+        // only way to get a value of a type based on dynamic; a dynamic value is never
+        // checked against a user-defined type at runtime (dedicated case below).
         test::expect_cross_compile_fail("closed_dyn_as_rejected", [gen_vf],
             "test_v116_vis/gcd_as_fail.wo",
             @"
                 import test_v116_vis::gen_decl;
                 let d = 1 as dynamic;
                 do (d as gmod::ClosedDyn);
+            "@);
+
+        // A value of a type based on dynamic is a value of that type: its content is
+        // reached through `as dynamic`.
+        test::expect_cross_compile_ok("open_dyn_value_round_trip", [gen_vf],
+            "test_v116_vis/god_roundtrip.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::gen_decl;
+                let v = gmod::make_open_dyn(7);
+                assert(v is gmod::OpenDyn);
+                assert(v as dynamic is int);
+                assert(v as dynamic as int == 7);
             "@);
 
         test::expect_cross_compile_ok("closed_int_typemark_allowed", [gen_vf],
@@ -620,7 +636,192 @@ namespace test_v116_visibility
     }
 
     // -------------------------------------------------------------------------
-    // 5. Function-scope namespace / enum / union / type-ns-block cleanly rejected
+    // 5. A user-defined type is never the target of a runtime check on a dynamic value
+    // -------------------------------------------------------------------------
+    type DynTag: dynamic;
+    type DynBox<T>: dynamic;
+
+    func test_user_defined_type_is_no_dynamic_check_target()
+    {
+        let rejected = "无法在运行时将 dynamic 值转换为类型";
+
+        // `type` declares a new type, it is no alias: a dynamic value is not a value of
+        // it. Neither `:` nor `is` can aim at it, whatever the type is based on.
+        test::expect_compile_error_contains("dyn_typemark_dynamic_based_type_rejected",
+            @"
+                type A: dynamic;
+                let a = 1 as dynamic;
+                let x = a: A;
+                do x;
+            "@,
+            rejected);
+
+        test::expect_compile_error_contains("dyn_is_dynamic_based_type_rejected",
+            @"
+                type A: dynamic;
+                let a = 1 as dynamic;
+                do (a is A);
+            "@,
+            rejected);
+
+        test::expect_compile_error_contains("mut_dyn_typemark_dynamic_based_type_rejected",
+            @"
+                type A: dynamic;
+                let mut a = 1 as dynamic;
+                a = 2 as dynamic;
+                let x = a: A;
+                do x;
+            "@,
+            rejected);
+
+        test::expect_compile_error_contains("dyn_typemark_tpl_dynamic_based_type_rejected",
+            @"
+                type Box<T>: dynamic;
+                let a = 1 as dynamic;
+                let x = a: Box<int>;
+                do x;
+            "@,
+            rejected);
+
+        test::expect_compile_error_contains("dyn_is_tpl_dynamic_based_type_rejected",
+            @"
+                type Box<T>: dynamic;
+                let a = 1 as dynamic;
+                do (a is Box<int>);
+            "@,
+            rejected);
+
+        test::expect_compile_error_contains("dyn_typemark_alias_to_dynamic_based_type_rejected",
+            @"
+                type A: dynamic;
+                alias AliasOfA: A;
+                let a = 1 as dynamic;
+                let x = a: AliasOfA;
+                do x;
+            "@,
+            rejected);
+
+        // Wherever the check appears.
+        test::expect_compile_error_contains("dyn_is_dynamic_based_type_in_condition_rejected",
+            @"
+                type A: dynamic;
+                let a = 1 as dynamic;
+                let mut hits = 0;
+                if (a is A)
+                    hits += 1;
+                do hits;
+            "@,
+            rejected);
+
+        test::expect_compile_error_contains("dyn_typemark_dynamic_based_type_as_argument_rejected",
+            @"
+                type A: dynamic;
+                func f(v: A)=> int { return v as dynamic as int; }
+                let a = 1 as dynamic;
+                do f(a: A);
+            "@,
+            rejected);
+
+        // A type based on anything else was never a runtime target either.
+        test::expect_compile_error_contains("dyn_is_int_based_type_rejected",
+            @"
+                type MyInt: int;
+                let d = 5 as dynamic;
+                do (d is MyInt);
+            "@,
+            rejected);
+
+        test::expect_compile_error_contains("dyn_typemark_int_based_type_rejected",
+            @"
+                type MyInt: int;
+                let d = 5 as dynamic;
+                let x = d: MyInt;
+                do x;
+            "@,
+            rejected);
+
+        // The builtin targets of a runtime check are unaffected.
+        let d_int = 42 as dynamic;
+        let d_real = 2.5 as dynamic;
+        let d_bool = true as dynamic;
+        let d_str = "tag" as dynamic;
+        let d_nil = nil as dynamic;
+        let d_arr = [1 as dynamic, 2 as dynamic] as dynamic;
+
+        let as_int = d_int: int;
+        let as_real = d_real: real;
+        let as_bool = d_bool: bool;
+        let as_str = d_str: string;
+        let as_arr = d_arr: array<dynamic>;
+        test::expect_eq(as_int, 42);
+        test::expect_near(as_real, 2.5, 0.000000001);
+        test::expect_eq(as_bool, true);
+        test::expect_eq(as_str, "tag");
+        test::expect_eq(as_arr->len(), 2);
+        test::expect_true(d_nil is nil, "nil content");
+        test::expect_true(d_int is int, "int content");
+        test::expect_false(d_str is int, "string content is not an int");
+        test::expect_true(d_int is dynamic, "plain dynamic target");
+        test::expect_panic("typemark_still_checks_runtime_type", func()
+        {
+            let bad = d_str: int;
+            do bad;
+        });
+
+        // Constructing with `as` (in scope) is the way to get a value of such a type.
+        // It is a type of its own: its content is reached through `as dynamic`.
+        let tag = d_int as DynTag;
+        let tagged = tag: DynTag;
+        test::expect_true(tag is DynTag, "constructed value is a DynTag");
+        test::expect_eq(tagged as dynamic as int, 42);
+        test::expect_true((tag as dynamic) is int, "content is reached through dynamic");
+        let boxed = 7 as dynamic as DynBox<int>;
+        test::expect_eq(boxed as dynamic as int, 7);
+        let from_real = 2.5 as dynamic as DynTag;
+        test::expect_near(from_real as dynamic as real, 2.5, 0.000000001);
+
+        // The same across files: `as` constructs a pub-constructible one, `:` and `is`
+        // on a dynamic value are rejected.
+        let ud_vf = ("test_v116_vis/ud_decl.wo", @"
+            namespace ud
+            {
+                pub type OpenDyn: pub dynamic;
+            }
+        "@);
+
+        test::expect_cross_compile_ok("cross_file_dyn_as_open_dyn_ok", [ud_vf],
+            "test_v116_vis/ud_ok.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::ud_decl;
+                let d = 1 as dynamic;
+                let x = d as ud::OpenDyn;
+                assert(x is ud::OpenDyn);
+                assert(x as dynamic as int == 1);
+            "@);
+
+        test::expect_cross_compile_error_contains("cross_file_dyn_typemark_user_type_rejected", [ud_vf],
+            "test_v116_vis/ud_fail1.wo",
+            @"
+                import test_v116_vis::ud_decl;
+                let d = 1 as dynamic;
+                let x = d: ud::OpenDyn;
+                do x;
+            "@,
+            rejected);
+
+        test::expect_cross_compile_error_contains("cross_file_dyn_is_user_type_rejected", [ud_vf],
+            "test_v116_vis/ud_fail2.wo",
+            @"
+                import test_v116_vis::ud_decl;
+                let d = 1 as dynamic;
+                do (d is ud::OpenDyn);
+            "@,
+            rejected);
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Function-scope namespace / enum / union / type-ns-block cleanly rejected
     // -------------------------------------------------------------------------
     func test_function_scope_namespace_rejected_cleanly()
     {
@@ -674,7 +875,7 @@ namespace test_v116_visibility
     }
 
     // -------------------------------------------------------------------------
-    // 6. `internal` / `local` template type alias access check on first use
+    // 7. `internal` / `local` template type alias access check on first use
     // -------------------------------------------------------------------------
     func test_internal_template_type_alias_first_use()
     {
@@ -773,5 +974,6 @@ do test::suite("test_v116_visibility")
     ->case("internal_local_pub_conflicts_and_using", test_v116_visibility::test_internal_local_pub_conflicts_and_using)
     ->case("export_import_transitive_visibility", test_v116_visibility::test_export_import_transitive_visibility)
     ->case("generic_and_alias_constructibility", test_v116_visibility::test_generic_and_alias_constructibility)
+    ->case("user_defined_type_is_no_dynamic_check_target", test_v116_visibility::test_user_defined_type_is_no_dynamic_check_target)
     ->case("function_scope_namespace_rejected_cleanly", test_v116_visibility::test_function_scope_namespace_rejected_cleanly)
     ->case("internal_template_type_alias_first_use", test_v116_visibility::test_internal_template_type_alias_first_use);

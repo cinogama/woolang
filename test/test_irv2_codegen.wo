@@ -417,6 +417,75 @@ namespace test_irv2_codegen
             test::expect_eq(tag, "initialized_once");
         }
     }
+
+    // -------------------------------------------------------------------------
+    // 7. Constructing a user-defined type based on dynamic with `as`, under the
+    //    interpreter, the JIT and a reloaded bytecode image
+    // -------------------------------------------------------------------------
+    func test_dynamic_based_type_as_four_modes()
+    {
+        // run_digest packs nine checks into one integer, a set bit per check that holds.
+        let program_src = @"
+            import pkg::std;
+
+            type Tag: dynamic;
+            type Box<T>: dynamic;
+
+            func relay(v: Tag)=> Tag
+            {
+                defer do std::yield;
+                return v;
+            }
+
+            extern func run_digest()=> int
+            {
+                let d_int = 42 as dynamic;
+                let d_real = 2.5 as dynamic;
+                let d_nil = nil as dynamic;
+                let text = std::host_path();
+                let d_str = text as dynamic;
+
+                // Constructing goes through dynamic; the value is read back the same way.
+                let x_int = d_int as Tag;
+                let x_str = d_str as Tag;
+                let x_nil = d_nil as Tag;
+
+                let mut m = d_int as Tag;
+                m = (d_real as Tag);
+
+                let branch = (d_int is int) ? (d_int as Tag) | (d_nil as Tag);
+                let r = relay(x_str);
+                let bx = d_int as Box<int>;
+
+                let checks = [
+                    x_int as dynamic as int == 42,
+                    x_str as dynamic as string == text,
+                    x_nil as dynamic is nil,
+                    m as dynamic as real == 2.5,
+                    branch as dynamic as int == 42,
+                    r as dynamic as string == text,
+                    bx as dynamic as int == 42,
+                    x_int is Tag,
+                    !(d_nil is int),
+                ];
+
+                let mut code = 0;
+                for (let c : checks)
+                    code = code * 2 + (c ? 1 | 0);
+                return code;
+            }
+        "@;
+
+        test::compile_and_run_all_modes:<int>(
+            "dyn_type_as_four_mode",
+            "test_irv2_codegen/dyn_type_as_four_mode.wo",
+            program_src,
+            "run_digest",
+            func(mode_label: string, actual: int)
+            {
+                test::expect_eq_msg(actual, 511, mode_label);
+            });
+    }
 }
 
 do test::suite("test_irv2_codegen")
@@ -426,4 +495,5 @@ do test::suite("test_irv2_codegen")
     ->case("spread_and_variadic_lowering", test_irv2_codegen::test_spread_and_variadic_lowering)
     ->case("int_div_mod_checks", test_irv2_codegen::test_int_div_mod_checks)
     ->case("const_struct_pvalue_and_unbox_traps", test_irv2_codegen::test_const_struct_pvalue_and_unbox_traps)
-    ->case("multithread_static_once", test_irv2_codegen::test_multithread_static_once);
+    ->case("multithread_static_once", test_irv2_codegen::test_multithread_static_once)
+    ->case("dynamic_based_type_as_four_modes", test_irv2_codegen::test_dynamic_based_type_as_four_modes);

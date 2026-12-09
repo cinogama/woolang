@@ -4583,8 +4583,11 @@ namespace wo
                 && immutable_type(target_type) != m_origin_types.m_dynamic.m_type_instance
                 && immutable_type(target_type) != m_origin_types.m_void.m_type_instance)
             {
-                if (lang_TypeInstance::TypeCheckResult::ACCEPT
-                    != check_cast_able(lex, node, target_type, value_type))
+                // A user-defined type is a type of its own, whatever it is based on: it is
+                // never the target of a runtime check on a dynamic value.
+                if (immutable_type(target_type)->m_symbol->m_symbol_declare_ast.has_value()
+                    || lang_TypeInstance::TypeCheckResult::ACCEPT
+                        != check_cast_able(lex, node, target_type, value_type))
                 {
                     lex.record_lang_error(lexer::msglevel_t::error, node->m_check_type,
                         diagnose::lang2::err_cannot_cast_type_named_from_dynamic{target_type});
@@ -4627,8 +4630,11 @@ namespace wo
                 && immutable_type(target_type) != m_origin_types.m_dynamic.m_type_instance
                 && immutable_type(target_type) != m_origin_types.m_void.m_type_instance)
             {
-                if (lang_TypeInstance::TypeCheckResult::ACCEPT
-                    != check_cast_able(lex, node, target_type, value_type))
+                // A user-defined type is a type of its own, whatever it is based on: it is
+                // never the target of a runtime check on a dynamic value.
+                if (immutable_type(target_type)->m_symbol->m_symbol_declare_ast.has_value()
+                    || lang_TypeInstance::TypeCheckResult::ACCEPT
+                        != check_cast_able(lex, node, target_type, value_type))
                 {
                     lex.record_lang_error(lexer::msglevel_t::error, node->m_check_type,
                         diagnose::lang2::err_cannot_cast_type_named_from_dynamic{target_type});
