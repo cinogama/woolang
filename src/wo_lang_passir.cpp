@@ -2103,7 +2103,9 @@ namespace wo
                         {
                             // The dynamic value is what is wanted: only its type has to be made sure of.
                             m_ircontext.c().assert_type(value_to_check, target_type);
-                            result.deliver(m_ircontext, value_to_check, node->m_LANG_determined_type.value());
+                            result.deliver(m_ircontext,
+                                value_to_check,
+                                m_origin_types.m_dynamic.m_type_instance);
                         }
                         else
                         {

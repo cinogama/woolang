@@ -132,7 +132,9 @@ namespace test_compile
             let a = nil as dynamic;
             let b = a: bool; // compile ok, runtime error.
         "@);
-        assure_compile_fail(@"
+        // `is` with a type that is no target of a runtime check on a dynamic value is
+        // decided at compile time: false.
+        assure_compile_success(@"
             let a = nil as dynamic;
             let b = a is nothing;
         "@);

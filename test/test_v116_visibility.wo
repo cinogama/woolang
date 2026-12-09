@@ -636,31 +636,29 @@ namespace test_v116_visibility
     }
 
     // -------------------------------------------------------------------------
-    // 5. A user-defined type is never the target of a runtime check on a dynamic value
+    // 5. Only builtin types are the targets of a runtime check on a dynamic value
     // -------------------------------------------------------------------------
     type DynTag: dynamic;
     type DynBox<T>: dynamic;
 
+    func dyn_args(...)=> array<dynamic>
+    {
+        return ...;
+    }
+
     func test_user_defined_type_is_no_dynamic_check_target()
     {
-        let rejected = "无法在运行时将 dynamic 值转换为类型";
+        let rejected = "无法将类型 `dynamic` 用于此处";
 
         // `type` declares a new type, it is no alias: a dynamic value is not a value of
-        // it. Neither `:` nor `is` can aim at it, whatever the type is based on.
+        // it. A `:` on a dynamic value can only aim at a builtin type, whatever the type
+        // is based on.
         test::expect_compile_error_contains("dyn_typemark_dynamic_based_type_rejected",
             @"
                 type A: dynamic;
                 let a = 1 as dynamic;
                 let x = a: A;
                 do x;
-            "@,
-            rejected);
-
-        test::expect_compile_error_contains("dyn_is_dynamic_based_type_rejected",
-            @"
-                type A: dynamic;
-                let a = 1 as dynamic;
-                do (a is A);
             "@,
             rejected);
 
@@ -683,14 +681,6 @@ namespace test_v116_visibility
             "@,
             rejected);
 
-        test::expect_compile_error_contains("dyn_is_tpl_dynamic_based_type_rejected",
-            @"
-                type Box<T>: dynamic;
-                let a = 1 as dynamic;
-                do (a is Box<int>);
-            "@,
-            rejected);
-
         test::expect_compile_error_contains("dyn_typemark_alias_to_dynamic_based_type_rejected",
             @"
                 type A: dynamic;
@@ -702,17 +692,6 @@ namespace test_v116_visibility
             rejected);
 
         // Wherever the check appears.
-        test::expect_compile_error_contains("dyn_is_dynamic_based_type_in_condition_rejected",
-            @"
-                type A: dynamic;
-                let a = 1 as dynamic;
-                let mut hits = 0;
-                if (a is A)
-                    hits += 1;
-                do hits;
-            "@,
-            rejected);
-
         test::expect_compile_error_contains("dyn_typemark_dynamic_based_type_as_argument_rejected",
             @"
                 type A: dynamic;
@@ -723,14 +702,6 @@ namespace test_v116_visibility
             rejected);
 
         // A type based on anything else was never a runtime target either.
-        test::expect_compile_error_contains("dyn_is_int_based_type_rejected",
-            @"
-                type MyInt: int;
-                let d = 5 as dynamic;
-                do (d is MyInt);
-            "@,
-            rejected);
-
         test::expect_compile_error_contains("dyn_typemark_int_based_type_rejected",
             @"
                 type MyInt: int;
@@ -739,6 +710,54 @@ namespace test_v116_visibility
                 do x;
             "@,
             rejected);
+
+        // Nor is a variant of a builtin type.
+        test::expect_compile_error_contains("dyn_typemark_array_variant_rejected",
+            @"
+                let a = [1] as dynamic;
+                let x = a: array<int>;
+                do x;
+            "@,
+            rejected);
+
+        // `is` with such a type is no runtime check: a dynamic value is never a value of
+        // it, so the answer is false, decided at compile time.
+        test::expect_compile_ok("dyn_is_dynamic_based_type_decided",
+            @"
+                type A: dynamic;
+                let a = 1 as dynamic;
+                do (a is A);
+            "@);
+
+        test::expect_compile_ok("dyn_is_tpl_dynamic_based_type_decided",
+            @"
+                type Box<T>: dynamic;
+                let a = 1 as dynamic;
+                do (a is Box<int>);
+            "@);
+
+        // Wherever the check appears.
+        test::expect_compile_ok("dyn_is_dynamic_based_type_in_condition_decided",
+            @"
+                type A: dynamic;
+                let a = 1 as dynamic;
+                let mut hits = 0;
+                if (a is A)
+                    hits += 1;
+                do hits;
+            "@);
+
+        test::expect_compile_ok("dyn_is_int_based_type_decided",
+            @"
+                type MyInt: int;
+                let d = 5 as dynamic;
+                do (d is MyInt);
+            "@);
+
+        let d_decided = 5 as dynamic;
+        test::expect_false(d_decided is DynTag, "a dynamic value is no DynTag");
+        test::expect_false(d_decided is DynBox<int>, "a dynamic value is no DynBox<int>");
+        test::expect_false(d_decided is nothing, "nothing is no runtime target either");
 
         // The builtin targets of a runtime check are unaffected.
         let d_int = 42 as dynamic;
@@ -761,10 +780,27 @@ namespace test_v116_visibility
         test::expect_true(d_nil is nil, "nil content");
         test::expect_true(d_int is int, "int content");
         test::expect_false(d_str is int, "string content is not an int");
+        test::expect_true(d_arr is array<dynamic>, "array<dynamic> content");
+        test::expect_false(d_arr is array<int>, "no variant of a builtin type");
         test::expect_true(d_int is dynamic, "plain dynamic target");
         test::expect_panic("typemark_still_checks_runtime_type", func()
         {
             let bad = d_str: int;
+            do bad;
+        });
+
+        // The checked value handed on as a dynamic, to a variadic parameter or through
+        // a cast: it stays the dynamic value, only its type is made sure of.
+        let reboxed = (d_int: int) as dynamic;
+        test::expect_true(reboxed is int, "cast back to dynamic keeps the content");
+        test::expect_eq(reboxed as int, 42);
+
+        let variadic = dyn_args(d_real: real, d_str: string);
+        test::expect_near(variadic[0] as real, 2.5, 0.000000001);
+        test::expect_eq(variadic[1] as string, "tag");
+        test::expect_panic("boxed_typemark_still_checks_runtime_type", func()
+        {
+            let bad = dyn_args(d_str: int);
             do bad;
         });
 
@@ -780,8 +816,8 @@ namespace test_v116_visibility
         let from_real = 2.5 as dynamic as DynTag;
         test::expect_near(from_real as dynamic as real, 2.5, 0.000000001);
 
-        // The same across files: `as` constructs a pub-constructible one, `:` and `is`
-        // on a dynamic value are rejected.
+        // The same across files: `as` constructs a pub-constructible one, `:` on a
+        // dynamic value is rejected and `is` with it is false.
         let ud_vf = ("test_v116_vis/ud_decl.wo", @"
             namespace ud
             {
@@ -810,14 +846,13 @@ namespace test_v116_visibility
             "@,
             rejected);
 
-        test::expect_cross_compile_error_contains("cross_file_dyn_is_user_type_rejected", [ud_vf],
-            "test_v116_vis/ud_fail2.wo",
+        test::expect_cross_compile_ok("cross_file_dyn_is_user_type_decided", [ud_vf],
+            "test_v116_vis/ud_decided.wo",
             @"
                 import test_v116_vis::ud_decl;
                 let d = 1 as dynamic;
                 do (d is ud::OpenDyn);
-            "@,
-            rejected);
+            "@);
     }
 
     // -------------------------------------------------------------------------

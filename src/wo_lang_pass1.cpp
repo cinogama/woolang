@@ -4614,7 +4614,12 @@ namespace wo
             lang_TypeInstance* value_type =
                 node->m_check_value->m_LANG_determined_type.value();
 
-            if (!check_is_need_runtime_type_check(target_type, value_type))
+            if (check_is_need_runtime_type_check(target_type, value_type))
+            {
+                // Dynamic type, do check in runtime.
+                node->m_IR_dynamic_need_runtime_check = true;
+            }
+            else
             {
                 if (lang_TypeInstance::TypeCheckResult::ACCEPT != is_type_accepted(
                     lex,
@@ -4631,7 +4636,6 @@ namespace wo
                     node->decide_final_constant_value(
                         node->m_check_value->m_evaled_const_value.value());
             }
-            /* else: Dynamic type, do check in runtime. */
 
             node->m_LANG_determined_type = target_type;
         }
