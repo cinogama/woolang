@@ -226,7 +226,8 @@ namespace test_v116_alias_parser
                 do ok1;
             "@);
 
-        // 1.16 syntax combinations: mut base, const generic type, global `::` alias, typeof(expr)::fn, static/extern modifiers
+        // 1.16 syntax combinations: mut base (direct, forward-declared, through a template
+        // parameter), const generic type, global `::` alias, typeof(expr)::fn, static/extern modifiers
         test::expect_compile_ok("v116_syntax_combinations",
             @"
                 import pkg::std;
@@ -237,6 +238,9 @@ namespace test_v116_alias_parser
                 {
                     type MutInt: mut int;
                     type PubMutStruct: pub mut struct{ pub v: int };
+                    type MutWrap<T>: mut T;
+                    type FwdMutInt: mut FwdInt;
+                    type FwdInt: int;
                     type ConstGen<A, N: int>: pub (A, int);
                     alias GenTypeAlias<T>: (T, T);
                     alias GlobalRef = ::root_fn;
@@ -254,10 +258,14 @@ namespace test_v116_alias_parser
                     pub func check()
                     {
                         let x = 5 as MutInt;
+                        let mw = 6 as MutWrap<int>;
+                        let fw = 8 as FwdMutInt;
                         let p = (1, 2) as ConstGen<int, {3}>;
                         let g = (3, 4): GenTypeAlias<int>;
                         let s = PubMutStruct{ v = 9 };
                         assert(x as int == 5);
+                        assert(mw as int == 6);
+                        assert(fw as int == 8);
                         assert(p.0 == 1);
                         assert(g.1 == 4);
                         assert(s.v == 9);

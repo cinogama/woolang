@@ -1887,8 +1887,11 @@ namespace wo
 
                 // TYPE HAS BEEN DETERMINED, UPDATE THE SYMBOL;
                 lang_Symbol* symbol = node->m_LANG_declared_symbol.value();
+
+                // A declared type is immutable itself, and so is its base: a
+                // `mut` written in front of the base names the type all the same.
                 symbol->m_type_instance->determine_base_type_by_another_type(
-                    node->m_type->m_LANG_determined_type.value());
+                    immutable_type(node->m_type->m_LANG_determined_type.value()));
             }
         }
         else

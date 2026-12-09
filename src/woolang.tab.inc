@@ -24,29 +24,37 @@
 /* Variadic: an A_APPEND_* macro expands to a template-id, and the comma in
  * that template argument list reaches BID as an argument separator. */
 #define BID(...)        (::wo::parser::builder_id< ::wo::ast::__VA_ARGS__ >())
-#define R0(B)           (::wo::parser::reduce(BID(B), *ctx, {}))
-#define R1(B, A1)       (::wo::parser::reduce(BID(B), *ctx, { A1 }))
-#define R2(B, A1, A2)   (::wo::parser::reduce(BID(B), *ctx, { A1, A2 }))
+
+/* The right-hand side of a rule is the `yym` values that end at the top of
+ * the parser's value stack; they are handed to the builder as that slice.
+ * Collected into a braced list instead, every rule owned a copy of them in
+ * yyparse's frame: over 100 KB per parse in a debug build, multiplied by
+ * every level of a nested `import`. The R<n> arguments are the `$n` of the
+ * rule and are not read. Variadic for the same reason as BID. */
+#define REDUCE(...)     (::wo::parser::reduce(BID(__VA_ARGS__), *ctx, yystack.l_mark + 1 - yym, yym))
+#define R0(B)           REDUCE(B)
+#define R1(B, A1)       REDUCE(B)
+#define R2(B, A1, A2)   REDUCE(B)
 #define R3(B, A1, A2, A3) \
-    (::wo::parser::reduce(BID(B), *ctx, { A1, A2, A3 }))
+    REDUCE(B)
 #define R4(B, A1, A2, A3, A4) \
-    (::wo::parser::reduce(BID(B), *ctx, { A1, A2, A3, A4 }))
+    REDUCE(B)
 #define R5(B, A1, A2, A3, A4, A5) \
-    (::wo::parser::reduce(BID(B), *ctx, { A1, A2, A3, A4, A5 }))
+    REDUCE(B)
 #define R6(B, A1, A2, A3, A4, A5, A6) \
-    (::wo::parser::reduce(BID(B), *ctx, { A1, A2, A3, A4, A5, A6 }))
+    REDUCE(B)
 #define R7(B, A1, A2, A3, A4, A5, A6, A7) \
-    (::wo::parser::reduce(BID(B), *ctx, { A1, A2, A3, A4, A5, A6, A7 }))
+    REDUCE(B)
 #define R8(B, A1, A2, A3, A4, A5, A6, A7, A8) \
-    (::wo::parser::reduce(BID(B), *ctx, { A1, A2, A3, A4, A5, A6, A7, A8 }))
+    REDUCE(B)
 #define R9(B, A1, A2, A3, A4, A5, A6, A7, A8, A9) \
-    (::wo::parser::reduce(BID(B), *ctx, { A1, A2, A3, A4, A5, A6, A7, A8, A9 }))
+    REDUCE(B)
 #define R10(B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) \
-    (::wo::parser::reduce(BID(B), *ctx, { A1, A2, A3, A4, A5, A6, A7, A8, A9, A10 }))
+    REDUCE(B)
 #define R11(B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) \
-    (::wo::parser::reduce(BID(B), *ctx, { A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11 }))
+    REDUCE(B)
 #define R12(B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) \
-    (::wo::parser::reduce(BID(B), *ctx, { A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12 }))
+    REDUCE(B)
 
 /* pass_append_list<from, to> has a comma in its template argument list, so it
  * cannot be written directly in an R<n> call; alias it so the R<n> macros see

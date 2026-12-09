@@ -591,8 +591,9 @@ namespace wo
             auto* new_template_type_instance =
                 template_eval_instance_type->m_type_instance.get();
 
+            // The base of a declared type is immutable, as in AstTypeDeclare.
             new_template_type_instance->determine_base_type_by_another_type(
-                ast_type->m_LANG_determined_type.value());
+                immutable_type(ast_type->m_LANG_determined_type.value()));
 
             template_eval_instance_type->m_state =
                 lang_TemplateAstEvalStateType::state::EVALUATED;

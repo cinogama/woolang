@@ -32,7 +32,7 @@ namespace parser
         return result;
     }
 
-    value reduce(size_t builder_index, context& ctx, initializer_list<value> rhs)
+    value reduce(size_t builder_index, context& ctx, const value* rhs, size_t rhs_count)
     {
         if (ctx.has_error_node)
         {
@@ -56,9 +56,9 @@ namespace parser
         }
 
         ctx.reduce_inputs.clear();
-        ctx.reduce_inputs.reserve(rhs.size());
-        for (const value& item : rhs)
-            ctx.reduce_inputs.push_back(item.to_produce());
+        ctx.reduce_inputs.reserve(rhs_count);
+        for (size_t i = 0; i < rhs_count; ++i)
+            ctx.reduce_inputs.push_back(rhs[i].to_produce());
 
         auto builder = get_builder(builder_index);
         produce built = builder(ctx.lex, ctx.reduce_inputs);
@@ -77,15 +77,15 @@ namespace parser
             result.tok_identifier = built_token.identifier;
         }
 
-        if (rhs.size() != 0)
+        if (rhs_count != 0)
         {
-            result.begin = rhs.begin()->begin;
-            for (const value& item : rhs)
+            result.begin = rhs[0].begin;
+            for (size_t i = 0; i < rhs_count; ++i)
             {
-                if (item.has_token)
+                if (rhs[i].has_token)
                 {
                     result.has_token = true;
-                    result.end = item.end;
+                    result.end = rhs[i].end;
                 }
             }
         }

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstddef>
-#include <initializer_list>
 #include <optional>
 #include <vector>
 
@@ -85,7 +84,10 @@ namespace parser
         return id;
     }
 
-    value reduce(size_t builder_index, context& ctx, std::initializer_list<value> rhs);
+    /* `rhs_count` values from `rhs` on are the right-hand side of the rule
+     * being reduced, in place on the parser's value stack (see REDUCE in
+     * woolang.y); they stay valid across the builder. */
+    value reduce(size_t builder_index, context& ctx, const value* rhs, size_t rhs_count);
     value make_empty_token(context& ctx);
 
     /* yyparse is emitted by byacc into woolang.tab.inc, which
