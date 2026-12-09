@@ -393,6 +393,7 @@ namespace test_v116_visibility
                 }
 
                 pub type ClosedInt: int;
+                pub type ClosedDyn: dynamic;
                 pub alias OpenAliasToClosed: ClosedInt;
                 pub type DerivedFromClosed: pub ClosedInt;
                 pub func make_closed_int(v: int)=> ClosedInt { return v as ClosedInt; }
@@ -400,6 +401,22 @@ namespace test_v116_visibility
                 pub type SrcWithCast: pub struct{ pub raw_v: int }
                 {
                     pub func operator as(self: SrcWithCast)=> ClosedInt
+                    {
+                        return self.raw_v as ClosedInt;
+                    }
+                }
+
+                pub type SrcWithTplCast: pub struct{ pub raw_v: int }
+                {
+                    pub func operator as<T>(self: SrcWithTplCast)=> T
+                    {
+                        return self.raw_v as ClosedInt;
+                    }
+                }
+
+                pub type SrcWithLocalCast: pub struct{ pub raw_v: int }
+                {
+                    local func operator as(self: SrcWithLocalCast)=> ClosedInt
                     {
                         return self.raw_v as ClosedInt;
                     }
@@ -543,12 +560,54 @@ namespace test_v116_visibility
                 assert(drv as int == 55);
             "@);
 
-        test::expect_cross_compile_fail("operator_as_still_checks_target_constructibility", [gen_vf],
-            "test_v116_vis/gop_as_fail.wo",
+        // `as` invoking an `operator as` overload does NOT require target constructibility;
+        // the overload's own accessibility (`pub` vs `local`) still governs whether it can be called.
+        test::expect_cross_compile_ok("operator_as_skips_target_constructibility_check", [gen_vf],
+            "test_v116_vis/gop_as_ok.wo",
             @"
+                import pkg::std;
                 import test_v116_vis::gen_decl;
                 let src = gmod::SrcWithCast{ raw_v = 9 };
+                let c = src as gmod::ClosedInt;
+                assert(c as int == 9);
+            "@);
+
+        test::expect_cross_compile_ok("template_operator_as_skips_target_constructibility_check", [gen_vf],
+            "test_v116_vis/gop_as_tpl_ok.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::gen_decl;
+                let src = gmod::SrcWithTplCast{ raw_v = 13 };
+                let c = src as gmod::ClosedInt;
+                assert(c as int == 13);
+            "@);
+
+        test::expect_cross_compile_fail("local_operator_as_still_inaccessible", [gen_vf],
+            "test_v116_vis/gop_as_local_fail.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                let src = gmod::SrcWithLocalCast{ raw_v = 9 };
                 do (src as gmod::ClosedInt);
+            "@);
+
+        // Type-assertion `:` is NOT construction (allowed on non-constructible types),
+        // while `as` IS construction (rejected).
+        test::expect_cross_compile_fail("closed_dyn_as_rejected", [gen_vf],
+            "test_v116_vis/gcd_as_fail.wo",
+            @"
+                import test_v116_vis::gen_decl;
+                let d = 1 as dynamic;
+                do (d as gmod::ClosedDyn);
+            "@);
+
+        test::expect_cross_compile_ok("closed_int_typemark_allowed", [gen_vf],
+            "test_v116_vis/gci_tm_ok.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::gen_decl;
+                let c = gmod::make_closed_int(42);
+                let checked = c: gmod::ClosedInt;
+                assert(checked as int == 42);
             "@);
 
         // Function-scope type & alias declarations
@@ -559,6 +618,153 @@ namespace test_v116_visibility
         test::expect_eq(v.0 as int, 7);
         test::expect_eq(v.1, 2);
     }
+
+    // -------------------------------------------------------------------------
+    // 5. Function-scope namespace / enum / union / type-ns-block cleanly rejected
+    // -------------------------------------------------------------------------
+    func test_function_scope_namespace_rejected_cleanly()
+    {
+        test::expect_compile_fail("fn_scope_namespace_rejected",
+            @"
+                func f()
+                {
+                    namespace N {}
+                }
+            "@);
+
+        test::expect_compile_fail("fn_scope_enum_rejected",
+            @"
+                func f()
+                {
+                    enum E { A = 1, B = 2 }
+                    do E::A;
+                }
+            "@);
+
+        test::expect_compile_fail("fn_scope_union_rejected",
+            @"
+                func f()
+                {
+                    union U { One(int), Two(string) }
+                    do U::One(1);
+                }
+            "@);
+
+        test::expect_compile_fail("fn_scope_type_with_ns_block_rejected",
+            @"
+                func f()
+                {
+                    type T: int
+                    {
+                        pub func g()=> int { return 1; }
+                    }
+                }
+            "@);
+
+        test::expect_compile_fail("tpl_fn_scope_enum_rejected",
+            @"
+                func f<T>(x: T)
+                {
+                    enum E { A = 1 }
+                    do E::A;
+                    do x;
+                }
+                f(1);
+            "@);
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. `internal` / `local` template type alias access check on first use
+    // -------------------------------------------------------------------------
+    func test_internal_template_type_alias_first_use()
+    {
+        // Same-file: first use outside namespace must fail (not only second cached use)
+        test::expect_compile_fail("same_file_internal_tpl_alias_first_use_fail",
+            @"
+                namespace ta_ns
+                {
+                    internal alias Tpl<T>: T;
+                }
+                let x = 1: ta_ns::Tpl<int>;
+                do x;
+            "@);
+
+        test::expect_compile_fail("same_file_internal_tpl_alias_second_use_fail",
+            @"
+                namespace ta_ns
+                {
+                    internal alias Tpl<T>: T;
+                }
+                let x = 1: ta_ns::Tpl<int>;
+                let y = 2: ta_ns::Tpl<int>;
+                do x;
+                do y;
+            "@);
+
+        // Same-file inside declaring namespace & child namespace: allowed
+        test::expect_compile_ok("same_file_internal_tpl_alias_in_ns_ok",
+            @"
+                import pkg::std;
+                namespace ta_ns
+                {
+                    internal alias Tpl<T>: T;
+                    let a = 10: Tpl<int>;
+                    assert(a == 10);
+                }
+                namespace ta_ns::sub
+                {
+                    let b = 20: ta_ns::Tpl<int>;
+                    let c = "ok": ta_ns::Tpl<string>;
+                    assert(b == 20 && c == "ok");
+                }
+            "@);
+
+        let ta_vf = ("test_v116_vis/ta_decl.wo", @"
+            namespace ta_x
+            {
+                internal alias IntTpl<T>: (T, T);
+                local alias LocTpl<T>: (T, T);
+            }
+        "@);
+
+        // Cross-file: first use of internal / local template type alias outside namespace must fail
+        test::expect_cross_compile_fail("cross_file_internal_tpl_alias_first_use_fail", [ta_vf],
+            "test_v116_vis/ta_fail1.wo",
+            @"
+                import test_v116_vis::ta_decl;
+                let p = (1, 2): ta_x::IntTpl<int>;
+                do p;
+            "@);
+
+        test::expect_cross_compile_fail("cross_file_local_tpl_alias_first_use_fail", [ta_vf],
+            "test_v116_vis/ta_fail2.wo",
+            @"
+                import test_v116_vis::ta_decl;
+                namespace ta_x
+                {
+                    let p = (1, 2): LocTpl<int>;
+                    do p;
+                }
+            "@);
+
+        // Cross-file: inside reopened namespace & child namespace, internal template type alias succeeds
+        test::expect_cross_compile_ok("cross_file_internal_tpl_alias_in_ns_ok", [ta_vf],
+            "test_v116_vis/ta_ok.wo",
+            @"
+                import pkg::std;
+                import test_v116_vis::ta_decl;
+                namespace ta_x
+                {
+                    let p = (3, 4): IntTpl<int>;
+                    assert(p.0 + p.1 == 7);
+                }
+                namespace ta_x::child
+                {
+                    let q = ("a", "b"): ta_x::IntTpl<string>;
+                    assert(q.0 + q.1 == "ab");
+                }
+            "@);
+    }
 }
 
 do test::suite("test_v116_visibility")
@@ -566,4 +772,6 @@ do test::suite("test_v116_visibility")
     ->case("struct_field_visibility_matrix", test_v116_visibility::test_struct_field_visibility_matrix)
     ->case("internal_local_pub_conflicts_and_using", test_v116_visibility::test_internal_local_pub_conflicts_and_using)
     ->case("export_import_transitive_visibility", test_v116_visibility::test_export_import_transitive_visibility)
-    ->case("generic_and_alias_constructibility", test_v116_visibility::test_generic_and_alias_constructibility);
+    ->case("generic_and_alias_constructibility", test_v116_visibility::test_generic_and_alias_constructibility)
+    ->case("function_scope_namespace_rejected_cleanly", test_v116_visibility::test_function_scope_namespace_rejected_cleanly)
+    ->case("internal_template_type_alias_first_use", test_v116_visibility::test_internal_template_type_alias_first_use);

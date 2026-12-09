@@ -695,6 +695,12 @@ namespace wo
     {
         if (state == UNPROCESSED)
         {
+            if (!node->m_LANG_determined_namespace.has_value())
+            {
+                lex.record_lang_error(lexer::msglevel_t::error, node, diagnose::parser::err_cannot_start_namespace{});
+                return FAILED;
+            }
+
             entry_spcify_namespace(node->m_LANG_determined_namespace.value());
 
             WO_CONTINUE_PROCESS(node->m_body);
@@ -1254,17 +1260,17 @@ namespace wo
                         {
                             type_instance = static_cast<lang_TemplateAstEvalStateType*>(
                                 eval_state)->m_type_instance.get();
+                        }
 
-                            // Check symbol can be reach.
-                            if (!check_symbol_is_reachable_in_current_scope(
-                                lex,
-                                node,
-                                written_type_symbol,
-                                node->source_location.source_group,
-                                !node->duplicated_node /* TMP: Skip import check in template function. */))
-                            {
-                                return FAILED;
-                            }
+                        // Check symbol can be reach.
+                        if (!check_symbol_is_reachable_in_current_scope(
+                            lex,
+                            node,
+                            written_type_symbol,
+                            node->source_location.source_group,
+                            !node->duplicated_node /* TMP: Skip import check in template function. */))
+                        {
+                            return FAILED;
                         }
                     }
 
@@ -3101,17 +3107,6 @@ namespace wo
                 auto* target_type = node->m_cast_type->m_LANG_determined_type.value();
                 auto* casting_value_type = node->m_cast_value->m_LANG_determined_type.value();
 
-                // Check type can be construct.
-                if (!check_type_is_constructible_in_current_scope(
-                    lex,
-                    node,
-                    target_type->m_symbol,
-                    node->source_location.source_group,
-                    !node->duplicated_node /* TMP: Skip import check in template function. */))
-                {
-                    return FAILED;
-                }
-
                 if (node->m_consider_overload)
                 {
                     wo_pstring_t operator_name = WO_PSTR(operator_AS);
@@ -3155,6 +3150,17 @@ namespace wo
                     }
                     else if (ambiguous)
                         return FAILED;
+                }
+
+                // Check type can be construct.
+                if (!check_type_is_constructible_in_current_scope(
+                    lex,
+                    node,
+                    target_type->m_symbol,
+                    node->source_location.source_group,
+                    !node->duplicated_node /* TMP: Skip import check in template function. */))
+                {
+                    return FAILED;
                 }
 
                 if (lang_TypeInstance::TypeCheckResult::ACCEPT
