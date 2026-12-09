@@ -8,6 +8,35 @@ namespace wo
     using namespace ast;
     using namespace std;
 #ifndef WO_DISABLE_COMPILER
+    
+    bool LangContext::check_is_type_can_cast_from_dynamic(lang_TypeInstance* aimtype)
+    {
+        // Only the basic types are the targets of a runtime check on a dynamic value:
+        // nil, int, real, bool, string, gchandle, array<dynamic>, dict<dynamic, dynamic>.
+        // No variant of them, like array<int> or a user-defined type based on one of them.
+        return aimtype == m_origin_types.m_nil.m_type_instance
+            || aimtype == m_origin_types.m_int.m_type_instance
+            /* NOTE: Shall we forbid casting dynamic to handle? */
+            || aimtype == m_origin_types.m_handle.m_type_instance
+            || aimtype == m_origin_types.m_real.m_type_instance
+            || aimtype == m_origin_types.m_bool.m_type_instance
+            || aimtype == m_origin_types.m_string.m_type_instance
+            || aimtype == m_origin_types.m_gchandle.m_type_instance
+            || aimtype == m_origin_types.m_array_dynamic
+            || aimtype == m_origin_types.m_dictionary_dynamic;
+    }
+
+    bool LangContext::check_is_need_runtime_type_check(
+        lang_TypeInstance* aimtype,
+        lang_TypeInstance* srctype)
+    {
+        if (immutable_type(srctype) != m_origin_types.m_dynamic.m_type_instance)
+            // Not raw dynamic type.
+            return false;
+
+        return check_is_type_can_cast_from_dynamic(aimtype);
+    }
+
     lang_TypeInstance::TypeCheckResult LangContext::is_type_accepted(
         lexer& lex,
         AstBase* node,
@@ -619,15 +648,7 @@ namespace wo
                 //  array<dynamic>, map<dynamic, dynamic>
                 if (immutable_srctype == m_origin_types.m_dynamic.m_type_instance)
                 {
-                    if ((immutable_aimtype == m_origin_types.m_nil.m_type_instance
-                        || immutable_aimtype == m_origin_types.m_int.m_type_instance
-                        || immutable_aimtype == m_origin_types.m_real.m_type_instance
-                        || immutable_aimtype == m_origin_types.m_handle.m_type_instance
-                        || immutable_aimtype == m_origin_types.m_bool.m_type_instance
-                        || immutable_aimtype == m_origin_types.m_string.m_type_instance
-                        || immutable_aimtype == m_origin_types.m_gchandle.m_type_instance
-                        || immutable_aimtype == m_origin_types.m_array_dynamic
-                        || immutable_aimtype == m_origin_types.m_dictionary_dynamic))
+                    if (check_is_type_can_cast_from_dynamic(aimtype))
                     {
                         return lang_TypeInstance::TypeCheckResult::ACCEPT;
                     }

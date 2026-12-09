@@ -1481,6 +1481,12 @@ namespace wo
 
         //////////////////////////////////////
 
+        bool check_is_type_can_cast_from_dynamic(lang_TypeInstance* aimtype);
+
+        bool check_is_need_runtime_type_check(
+            lang_TypeInstance* aimtype, 
+            lang_TypeInstance* srctype);
+
         lang_TypeInstance::TypeCheckResult is_type_accepted(
             lexer& lex,
             ast::AstBase* node,
