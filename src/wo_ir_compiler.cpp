@@ -623,6 +623,16 @@ namespace wo
         return result;
     }
 
+    void IRCompiler::debug_name(const woort_IRv2Value* value, const char* name)
+    {
+        if (is_abondoned())
+            return;
+
+        if (!woort_IRv2_set_debug_name(
+                m_current_functions_stack.back().m_function, value, name))
+            abondon();
+    }
+
     /////////////////////////////////////////////////////////////////////////////////////////////////////
 
     const woort_IRv2Value* IRCompiler::load(const woort_IRv2Global* g)

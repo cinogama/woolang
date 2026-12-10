@@ -1845,6 +1845,12 @@ namespace wo
 
                     const woort_IRv2Value* const captured_value = c.capture(argument_place);
 
+                    // A captured value never changes in the function: the debugger reads it
+                    // where the caller put it.
+                    c.debug_name(
+                        captured_value,
+                        captured_variable_instance.m_instance->m_symbol->m_name->c_str());
+
                     captured_variable_instance.m_instance->m_IR_storage.emplace(
                         lang_ValueInstance::Storage(captured_value));
 
@@ -1867,6 +1873,9 @@ namespace wo
 
                         wo_assert(!symbol->m_is_template && symbol->m_symbol_kind == lang_Symbol::kind::VARIABLE);
                         const woort_IRv2Value* const param_value = c.param(argument_place);
+
+                        // It keeps the value the caller passed: the debugger reads it there.
+                        c.debug_name(param_value, symbol->m_name->c_str());
 
                         symbol->m_value_instance->m_IR_storage.emplace(
                             lang_ValueInstance::Storage(param_value));

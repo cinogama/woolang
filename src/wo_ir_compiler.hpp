@@ -298,6 +298,12 @@ namespace wo
         /* OPTIONAL */ const woort_IRv2Value* param(uint32_t index);
         /* OPTIONAL */ const woort_IRv2Value* capture(uint32_t index);
 
+        // Names a parameter or a captured value of the current function for the
+        // debugger: the debug information then points at the slot the caller
+        // fills, which costs no instruction. Emits nothing. Abandons the
+        // compiler on out-of-memory.
+        void debug_name(const woort_IRv2Value* value, const char* name);
+
         /* OPTIONAL */ const woort_IRv2Value* load(const woort_IRv2Global* g);
         bool store(const woort_IRv2Global* g, const woort_IRv2Value* value);
         /* OPTIONAL */ const woort_IRv2Value* load_var(const woort_IRv2Variable* v);
