@@ -1425,9 +1425,10 @@ namespace wo
 
     //////////////////////////////////////
 
-    LangContext::LangContext()
+    LangContext::LangContext(woort_IRv2DebugLevel debug_level)
         : m_root_namespace(make_unique<lang_Namespace>(WO_PSTR(EMPTY), nullopt)),
-          m_created_symbol_edge(0), m_typing_advance_depth(0)
+          m_created_symbol_edge(0), m_typing_advance_depth(0),
+          m_ircontext(debug_level)
     {
         m_scope_stack.push(m_root_namespace->m_this_scope.get());
     }
@@ -1712,7 +1713,7 @@ namespace wo
                 ...
                 retvc       0
             _bad_entry:
-                panic       ""
+                panic       ".."
                 retvc       0
             */
             woort_IRv2Global* const entry_function_global_init_flag =
@@ -1761,7 +1762,7 @@ namespace wo
         if (label_bad_entry != nullptr)
         {
             c.bind(label_bad_entry);
-            c.panic(c.const_string(""));
+            c.panic(c.const_string("`" WOORT_DEFAULT_ENTRY "` cannot be invoked more than once."));
         }
 
         c.pop_function();
@@ -3449,7 +3450,8 @@ namespace wo
         return c().commit(repl_context);
     }
 
-    BytecodeGenerateContext::BytecodeGenerateContext() noexcept
+    BytecodeGenerateContext::BytecodeGenerateContext(woort_IRv2DebugLevel debug_level) noexcept
+        : m_ir_compiler(debug_level)
     {
     }
 

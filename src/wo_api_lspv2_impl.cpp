@@ -49,6 +49,7 @@ namespace wo
         const optional<const void*>& src_may_null,
         size_t src_len,
         const optional<lexer*>& append_macro_define_to_this_lexer,
+        woort_IRv2DebugLevel debug_level,
         optional<woort_CodeEnv*>* out_env_if_success,
         optional<unique_ptr<lexer>>* out_lexer_if_failed,
         optional<unique_ptr<LangContext>>* out_langcontext_if_pass_grammar);
@@ -90,6 +91,7 @@ wo_lspv2_source_meta* wo_lspv2_compile_to_meta(
         src,
         src == nullptr ? 0 : strlen(src),
         nullopt,
+        WOORT_IRv2_DEBUG_NONE,
         &meta->m_env_if_success,
         &meta->m_lexer_if_failed,
         &meta->m_langcontext_if_passed_grammar);

@@ -16,6 +16,8 @@ using namespace ast;
 namespace wo
 {
     wo_CompileErrors* make_compile_errors(optional<unique_ptr<lexer>> lex);
+
+    woort_IRv2DebugLevel to_irv2_debug_level(wo_debug_level level);
 }
 
 struct _wo_ReplSession
@@ -92,7 +94,9 @@ struct _wo_ReplSession
     lexer::who_import_me_map_t m_who_import_me_map_tree;
     lexer::who_import_me_map_t m_export_import_map;
 
-    _wo_ReplSession(woort_REPLPrinter_ResultCallback callback, void* param);
+    _wo_ReplSession(
+        woort_REPLPrinter_ResultCallback callback, void* param,
+        woort_IRv2DebugLevel debug_level);
     ~_wo_ReplSession();
 
     _wo_ReplSession(const _wo_ReplSession&) = delete;
@@ -173,7 +177,8 @@ struct repl_tls_guard
 // ===================================================================
 
     _wo_ReplSession::_wo_ReplSession(
-        woort_REPLPrinter_ResultCallback callback, void* param)
+        woort_REPLPrinter_ResultCallback callback, void* param,
+        woort_IRv2DebugLevel debug_level)
     : m_repl_pool(nullopt)
     , m_vm(nullopt)
     , m_line_counter(0)
@@ -202,7 +207,7 @@ struct repl_tls_guard
         }
 
         // Persistent compiler state.
-        m_lang_context = make_unique<LangContext>();
+        m_lang_context = make_unique<LangContext>(debug_level);
 
         // Wire REPLContext into LangContext so the compiler passes and
         // IRCompiler::commit() can access REPL state.
@@ -326,11 +331,13 @@ void rollback_new_symbols(
 //  Public API
 // ===================================================================
 
-wo_ReplSession* wo_repl_create(
+wo_ReplSession* wo_repl_create_with_debug_level(
     /* OPTIONAL */ woort_REPLPrinter_ResultCallback callback,
-    /* OPTIONAL */ void* callback_user_param)
+    /* OPTIONAL */ void* callback_user_param,
+    wo_debug_level debug_level)
 {
-    auto* s = new (nothrow) _wo_ReplSession(callback, callback_user_param);
+    auto* s = new (nothrow) _wo_ReplSession(
+        callback, callback_user_param, to_irv2_debug_level(debug_level));
     if (s == nullptr
         || !s->m_vm.has_value()
         || s->m_lang_context == nullptr
@@ -340,6 +347,14 @@ wo_ReplSession* wo_repl_create(
         return nullptr;
     }
     return reinterpret_cast<wo_ReplSession*>(s);
+}
+
+wo_ReplSession* wo_repl_create(
+    /* OPTIONAL */ woort_REPLPrinter_ResultCallback callback,
+    /* OPTIONAL */ void* callback_user_param)
+{
+    return wo_repl_create_with_debug_level(
+        callback, callback_user_param, WO_DEBUG_DEFAULT);
 }
 
 void wo_repl_destroy(wo_ReplSession* session)
@@ -591,13 +606,23 @@ wo_repl_result wo_repl_eval(
 //  wo_repl_create() always fails; callers should handle a NULL session.
 // ===================================================================
 
+wo_ReplSession* wo_repl_create_with_debug_level(
+    /* OPTIONAL */ woort_REPLPrinter_ResultCallback callback,
+    /* OPTIONAL */ void* callback_user_param,
+    wo_debug_level debug_level)
+{
+    (void)callback;
+    (void)callback_user_param;
+    (void)debug_level;
+    return nullptr;
+}
+
 wo_ReplSession* wo_repl_create(
     /* OPTIONAL */ woort_REPLPrinter_ResultCallback callback,
     /* OPTIONAL */ void* callback_user_param)
 {
-    (void)callback;
-    (void)callback_user_param;
-    return nullptr;
+    return wo_repl_create_with_debug_level(
+        callback, callback_user_param, WO_DEBUG_DEFAULT);
 }
 
 void wo_repl_destroy(wo_ReplSession* session)

@@ -118,6 +118,9 @@ namespace wo
 
         /* OPTIONAL */ woort_IRv2Compiler* m_compiler;
 
+        // How much debug information the CodeEnv carries, kept for reset().
+        woort_IRv2DebugLevel m_debug_level;
+
         std::vector<IRFunction> m_current_functions_stack;
         std::unordered_map<woort_IRv2Function*, woort_IRv2Block*> m_entry_blocks;
 
@@ -179,7 +182,7 @@ namespace wo
             const std::vector<const woort_IRv2Value*>& values);
 
     public:
-        IRCompiler();
+        IRCompiler(woort_IRv2DebugLevel debug_level);
         ~IRCompiler();
 
         void abondon();

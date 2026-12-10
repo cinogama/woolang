@@ -815,7 +815,7 @@ namespace wo
         void apply_eval_result(const std::function<void(EvalResult&)>& bind_func) noexcept;
         void failed_eval_result() noexcept;
 
-        BytecodeGenerateContext() noexcept;
+        BytecodeGenerateContext(woort_IRv2DebugLevel debug_level) noexcept;
         BytecodeGenerateContext(const BytecodeGenerateContext&) = delete;
         BytecodeGenerateContext(BytecodeGenerateContext&&) = delete;
         BytecodeGenerateContext& operator=(const BytecodeGenerateContext&) = delete;
@@ -1046,7 +1046,7 @@ namespace wo
         static ProcessAstJobs* m_passir_A_processers;
         static ProcessAstJobs* m_passir_B_processers;
 
-        LangContext();
+        LangContext(woort_IRv2DebugLevel debug_level);
 
         bool anylize_pass(lexer& lex, ast::AstBase* root, const PassFunctionT& pass_function, bool track_srcloc);
         pass_behavior pass_0_process_scope_and_non_local_defination(

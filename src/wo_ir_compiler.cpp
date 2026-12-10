@@ -10,10 +10,10 @@ namespace wo
     using namespace ast;
     using namespace std;
 #ifndef WO_DISABLE_COMPILER
-    IRCompiler::IRCompiler()
+    IRCompiler::IRCompiler(woort_IRv2DebugLevel debug_level)
+        : m_compiler(woort_IRv2_compiler(debug_level))
+        , m_debug_level(debug_level)
     {
-        m_compiler = woort_IRv2_compiler();
-
         static_assert(
             static_cast<void*>(nullptr) == static_cast<void*>(NULL));
     }
@@ -54,7 +54,7 @@ namespace wo
 
         m_loaded_extern_libs.clear();
 
-        m_compiler = woort_IRv2_compiler();
+        m_compiler = woort_IRv2_compiler(m_debug_level);
     }
 
     /////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -10,6 +10,7 @@ namespace wo
         const optional<const void*>& src_may_null,
         size_t src_len,
         const optional<lexer*>& append_macro_define_to_this_lexer,
+        woort_IRv2DebugLevel debug_level,
         optional<woort_CodeEnv*>* out_env_if_success,
         optional<unique_ptr<lexer>>* out_lexer_if_failed);
 }
@@ -123,6 +124,7 @@ extern func macro_entry(lexer: std::lexer)=> string
                 nullopt,
                 0,
                 &lex,
+                WOORT_IRv2_DEBUG_DEFAULT,
                 &_macro_codes,
                 &out_if_failed_lexer))
             {

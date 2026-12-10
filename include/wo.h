@@ -196,6 +196,18 @@ WO_API void wo_print_compiler_help(void);
 /* ========== Compile API ========== */
 
 /**
+ * @brief How much debug information the compiler records in a CodeEnv.
+ */
+typedef enum _wo_debug_level
+{
+    WO_DEBUG_NONE,      /**< @brief None. */
+    WO_DEBUG_FUNCTIONS, /**< @brief Function names. */
+    WO_DEBUG_FULL,      /**< @brief Function names, source locations and variable names. */
+    WO_DEBUG_DEFAULT,   /**< @brief The woort runtime setting decides. */
+
+} wo_debug_level;
+
+/**
  * @brief A single compile error or informational message.
  */
 typedef struct _wo_CompileErrorInfo
@@ -216,6 +228,10 @@ typedef struct _wo_CompileErrors wo_CompileErrors;
 /**
  * @brief Compile Woolang source code and produce a CodeEnv without a VM.
  *
+ * Equivalent to wo_load_source_with_debug_level() with WO_DEBUG_DEFAULT: the woort
+ * runtime setting (--woort-debug-level) decides how much debug information
+ * the CodeEnv carries.
+ *
  * @param virtual_src_path  Virtual path used for error reporting and module resolution.
  * @param src               Source code string to compile.
  * @param out_errors        Optional pointer to receive a compile errors iterator (must be freed).
@@ -228,7 +244,31 @@ WO_API /* OPTIONAL */ woort_CodeEnv* wo_load_source(
     /* OPTIONAL */ wo_CompileErrors** out_errors);
 
 /**
+ * @brief Compile Woolang source code with the given debug level.
+ *
+ * @param virtual_src_path  Virtual path used for error reporting and module resolution.
+ * @param src               Source code string to compile.
+ * @param debug_level       Debug information recorded in the compiled CodeEnv:
+ *                          WO_DEBUG_NONE, WO_DEBUG_FUNCTIONS or
+ *                          WO_DEBUG_FULL. WO_DEBUG_DEFAULT follows the woort
+ *                          runtime setting (--woort-debug-level; FULL in
+ *                          Debug builds, FUNCTIONS in Release builds).
+ * @param out_errors        Optional pointer to receive a compile errors iterator (must be freed).
+ * @return A woort_CodeEnv* on success, or NULL on failure.
+ * @note Caller must woort_CodeEnv_drop() the returned CodeEnv when done.
+ */
+WO_API /* OPTIONAL */ woort_CodeEnv* wo_load_source_with_debug_level(
+    woort_U8CString virtual_src_path,
+    woort_U8CString src,
+    wo_debug_level debug_level,
+    /* OPTIONAL */ wo_CompileErrors** out_errors);
+
+/**
  * @brief Load and compile a source file and produce a CodeEnv without a VM.
+ *
+ * Equivalent to wo_load_file_with_debug_level() with WO_DEBUG_DEFAULT: the woort
+ * runtime setting (--woort-debug-level) decides how much debug information
+ * the CodeEnv carries.
  *
  * @param virtual_src_path  Path to the source file to load.
  * @param out_errors        Optional pointer to receive compile errors (must be freed).
@@ -240,7 +280,26 @@ WO_API /* OPTIONAL */ woort_CodeEnv* wo_load_file(
     /* OPTIONAL */ wo_CompileErrors** out_errors);
 
 /**
+ * @brief Load and compile a source file with the given debug level.
+ *
+ * @param virtual_src_path  Path to the source file to load.
+ * @param debug_level       Debug information recorded in the compiled CodeEnv,
+ *                          see wo_load_source_with_debug_level().
+ * @param out_errors        Optional pointer to receive compile errors (must be freed).
+ * @return A woort_CodeEnv* on success, or NULL on failure.
+ * @note Caller must woort_CodeEnv_drop() the returned CodeEnv when done.
+ */
+WO_API /* OPTIONAL */ woort_CodeEnv* wo_load_file_with_debug_level(
+    woort_U8CString virtual_src_path,
+    wo_debug_level debug_level,
+    /* OPTIONAL */ wo_CompileErrors** out_errors);
+
+/**
  * @brief Load a precompiled binary and produce a CodeEnv without a VM.
+ *
+ * Equivalent to wo_load_binary_with_debug_level() with WO_DEBUG_DEFAULT: the woort
+ * runtime setting (--woort-debug-level) decides how much debug information
+ * the CodeEnv carries when the buffer is source code.
  *
  * @param virtual_src_path  Virtual path used for error reporting.
  * @param buffer            Pointer to the compiled binary data.
@@ -253,6 +312,28 @@ WO_API /* OPTIONAL */ woort_CodeEnv* wo_load_binary(
     woort_U8CString virtual_src_path,
     const void* buffer,
     size_t length,
+    /* OPTIONAL */ wo_CompileErrors** out_errors);
+
+/**
+ * @brief Load a precompiled binary or compile source code with the given debug level.
+ *
+ * A buffer holding a saved CodeEnv keeps the debug information it was
+ * compiled with; @p debug_level only applies when it is compiled as source.
+ *
+ * @param virtual_src_path  Virtual path used for error reporting.
+ * @param buffer            Pointer to the compiled binary data or source code.
+ * @param length            Length of the buffer.
+ * @param debug_level       Debug information recorded in the compiled CodeEnv,
+ *                          see wo_load_source_with_debug_level().
+ * @param out_errors        Optional pointer to receive compile errors (must be freed).
+ * @return A woort_CodeEnv* on success, or NULL on failure.
+ * @note Caller must woort_CodeEnv_drop() the returned CodeEnv when done.
+ */
+WO_API /* OPTIONAL */ woort_CodeEnv* wo_load_binary_with_debug_level(
+    woort_U8CString virtual_src_path,
+    const void* buffer,
+    size_t length,
+    wo_debug_level debug_level,
     /* OPTIONAL */ wo_CompileErrors** out_errors);
 
 /**
@@ -307,6 +388,10 @@ typedef enum _wo_repl_result
 /**
  * @brief Create a new REPL session.
  *
+ * Equivalent to wo_repl_create_with_debug_level() with WO_DEBUG_DEFAULT: the woort
+ * runtime setting (--woort-debug-level) decides how much debug information
+ * the CodeEnv of each evaluation carries.
+ *
  * Allocates a persistent LangContext (with builtins and stdlib registered)
  * and a persistent VM. The caller must destroy the session with
  * wo_repl_destroy().
@@ -323,6 +408,20 @@ typedef enum _wo_repl_result
 WO_API /* OPTIONAL */ wo_ReplSession* wo_repl_create(
     /* OPTIONAL */ woort_REPLPrinter_ResultCallback callback,
     /* OPTIONAL */ void* callback_user_param);
+
+/**
+ * @brief Create a new REPL session with the given debug level.
+ *
+ * @param callback  Optional callback invoked on each flush to deliver REPL
+ *                  evaluation-result text (may be NULL).
+ * @param debug_level  Debug information recorded in the CodeEnv of every
+ *                  evaluation, see wo_load_source_with_debug_level().
+ * @return A new REPL session handle, or NULL on failure.
+ */
+WO_API /* OPTIONAL */ wo_ReplSession* wo_repl_create_with_debug_level(
+    /* OPTIONAL */ woort_REPLPrinter_ResultCallback callback,
+    /* OPTIONAL */ void* callback_user_param,
+    wo_debug_level debug_level);
 
 /**
  * @brief Destroy a REPL session and release all resources.

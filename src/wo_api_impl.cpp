@@ -22,6 +22,7 @@ namespace wo
         const optional<const void*>& src_may_null,
         size_t src_len,
         const optional<lexer*>& append_macro_define_to_this_lexer,
+        woort_IRv2DebugLevel debug_level,
         optional<woort_CodeEnv*>* out_env_if_success,
         optional<unique_ptr<lexer>>* out_lexer_if_failed
 #ifndef WO_DISABLE_COMPILER
@@ -34,10 +35,14 @@ namespace wo
         const optional<const void*>& src_may_null,
         size_t src_len,
         const optional<lexer*>& append_macro_define_to_this_lexer,
+        woort_IRv2DebugLevel debug_level,
         optional<woort_CodeEnv*>* out_env_if_success,
         optional<unique_ptr<lexer>>* out_lexer_if_failed);
 
     wo_CompileErrors* make_compile_errors(optional<unique_ptr<lexer>> lex);
+
+    // Maps the public wo_debug_level onto the debug level of the IRv2 back end.
+    woort_IRv2DebugLevel to_irv2_debug_level(wo_debug_level level);
 }
 
 [[noreturn]]
@@ -149,6 +154,7 @@ compile_result wo::compile_impl(
     size_t src_len,
     const optional<lexer*>&
     append_macro_define_to_this_lexer,
+    woort_IRv2DebugLevel debug_level,
     optional<woort_CodeEnv*>*
     out_env_if_success,
     optional<unique_ptr<lexer>>*
@@ -268,7 +274,7 @@ compile_result wo::compile_impl(
                     compile_result =
                         compile_result::PROCESS_FAILED_BUT_GRAMMAR_OK;
 
-                    unique_ptr<LangContext> langctx = make_unique<LangContext>();
+                    unique_ptr<LangContext> langctx = make_unique<LangContext>(debug_level);
 
                     compile_result = langctx->process(*compile_lexer, parsed_result.value());
                     if (compile_result::PROCESS_OK == compile_result)
@@ -347,6 +353,7 @@ bool wo::compile_entry(
     const optional<const void*>& src_may_null,
     size_t src_len,
     const optional<lexer*>& append_macro_define_to_this_lexer,
+    woort_IRv2DebugLevel debug_level,
     optional<woort_CodeEnv*>* out_env_if_success,
     optional<unique_ptr<lexer>>* out_lexer_if_failed)
 {
@@ -364,6 +371,7 @@ bool wo::compile_entry(
             src_may_null,
             src_len,
             append_macro_define_to_this_lexer,
+            debug_level,
             out_env_if_success,
             out_lexer_if_failed
 #ifndef WO_DISABLE_COMPILER
@@ -713,10 +721,27 @@ const char* wo_get_compile_error(
     return _vm_compile_errors.c_str();
 }
 
-/* OPTIONAL */woort_CodeEnv* wo_load_binary(
+woort_IRv2DebugLevel wo::to_irv2_debug_level(wo_debug_level level)
+{
+    switch (level)
+    {
+    case WO_DEBUG_NONE:
+        return WOORT_IRv2_DEBUG_NONE;
+    case WO_DEBUG_FUNCTIONS:
+        return WOORT_IRv2_DEBUG_FUNCTIONS;
+    case WO_DEBUG_FULL:
+        return WOORT_IRv2_DEBUG_FULL;
+    case WO_DEBUG_DEFAULT:
+        break;
+    }
+    return WOORT_IRv2_DEBUG_DEFAULT;
+}
+
+/* OPTIONAL */woort_CodeEnv* wo_load_binary_with_debug_level(
     woort_U8CString virtual_src_path,
     const void* buffer,
     size_t length,
+    wo_debug_level debug_level,
     /* OPTIONAL */ wo_CompileErrors** out_errors)
 {
     if (out_errors != nullptr)
@@ -740,6 +765,7 @@ const char* wo_get_compile_error(
         buffer,
         length,
         nullopt,
+        to_irv2_debug_level(debug_level),
         &code_env,
         &failed_lexer);
 
@@ -755,16 +781,42 @@ const char* wo_get_compile_error(
     return nullptr;
 }
 
+/* OPTIONAL */woort_CodeEnv* wo_load_binary(
+    woort_U8CString virtual_src_path,
+    const void* buffer,
+    size_t length,
+    /* OPTIONAL */ wo_CompileErrors** out_errors)
+{
+    return wo_load_binary_with_debug_level(
+        virtual_src_path,
+        buffer,
+        length,
+        WO_DEBUG_DEFAULT,
+        out_errors);
+}
+
+/* OPTIONAL */woort_CodeEnv* wo_load_source_with_debug_level(
+    woort_U8CString virtual_src_path,
+    woort_U8CString src,
+    wo_debug_level debug_level,
+    /* OPTIONAL */ wo_CompileErrors** out_errors)
+{
+    return wo_load_binary_with_debug_level(
+        virtual_src_path, src, strlen(src), debug_level, out_errors);
+}
+
 /* OPTIONAL */woort_CodeEnv* wo_load_source(
     woort_U8CString virtual_src_path,
     woort_U8CString src,
     /* OPTIONAL */ wo_CompileErrors** out_errors)
 {
-    return wo_load_binary(virtual_src_path, src, strlen(src), out_errors);
+    return wo_load_source_with_debug_level(
+        virtual_src_path, src, WO_DEBUG_DEFAULT, out_errors);
 }
 
-/* OPTIONAL */woort_CodeEnv* wo_load_file(
+/* OPTIONAL */woort_CodeEnv* wo_load_file_with_debug_level(
     woort_U8CString virtual_src_path,
+    wo_debug_level debug_level,
     /* OPTIONAL */ wo_CompileErrors** out_errors)
 {
     if (out_errors != nullptr)
@@ -778,6 +830,7 @@ const char* wo_get_compile_error(
         nullopt,
         0,
         nullopt,
+        to_irv2_debug_level(debug_level),
         &code_env,
         &failed_lexer);
 
@@ -793,6 +846,14 @@ const char* wo_get_compile_error(
             new _wo_CompileErrors(std::move(failed_lexer)));
     }
     return nullptr;
+}
+
+/* OPTIONAL */woort_CodeEnv* wo_load_file(
+    woort_U8CString virtual_src_path,
+    /* OPTIONAL */ wo_CompileErrors** out_errors)
+{
+    return wo_load_file_with_debug_level(
+        virtual_src_path, WO_DEBUG_DEFAULT, out_errors);
 }
 
 uint64_t wo_crc64_u8(uint8_t byte, uint64_t crc)
