@@ -124,7 +124,7 @@ extern func macro_entry(lexer: std::lexer)=> string
                 nullopt,
                 0,
                 &lex,
-                WOORT_IRv2_DEBUG_DEFAULT,
+                lex.get_debug_level(),
                 &_macro_codes,
                 &out_if_failed_lexer))
             {
@@ -745,8 +745,11 @@ extern func macro_entry(lexer: std::lexer)=> string
             return -(int64_t)read_from_unsigned_literal(text + 1);
         return (int64_t)read_from_unsigned_literal(text);
     }
-    lexer::SharedContext::SharedContext(const optional<wo_pstring_t>& source_path)
+    lexer::SharedContext::SharedContext(
+        const optional<wo_pstring_t>& source_path,
+        woort_IRv2DebugLevel debug_level)
         : m_macro_vm(nullopt)
+        , m_debug_level(debug_level)
     {
         // Make sure error frame has one frame.
         (void)m_error_frame.emplace_back();
@@ -813,7 +816,8 @@ extern func macro_entry(lexer: std::lexer)=> string
         optional<lexer*> who_import_me,
         const optional<wo_pstring_t>& source_path,
         optional<unique_ptr<istream>>&& source_stream,
-        optional<wo_pstring_t> source_group)
+        optional<wo_pstring_t> source_group,
+        woort_IRv2DebugLevel debug_level)
         : m_who_import_me(who_import_me)
         , m_source_path(source_path)
         , m_source_group(source_group.has_value() ? source_group : source_path)
@@ -824,7 +828,7 @@ extern func macro_entry(lexer: std::lexer)=> string
             // Share from root script.
             ? who_import_me.value()->m_shared_context
             // Create for root script.
-            : make_shared<SharedContext>(source_path))
+            : make_shared<SharedContext>(source_path, debug_level))
         //
         , _m_peeked_tokens{}
         , _m_row_counter(0)
@@ -850,6 +854,10 @@ extern func macro_entry(lexer: std::lexer)=> string
                 diagnose::parser::err_cannot_open_file{
                 source_path.value()->c_str() });
         }
+    }
+    woort_IRv2DebugLevel lexer::get_debug_level() const
+    {
+        return m_shared_context->m_debug_level;
     }
     void lexer::drop_macro_vm_and_code_env()
     {
@@ -2144,7 +2152,8 @@ extern func macro_entry(lexer: std::lexer)=> string
                 result_content_vfile,
                 make_unique<istringstream>(
                     woort_string(s + 0)),
-                nullopt);
+                nullopt,
+                get_debug_level());
 
             woort_pop(2);
             (void)woort_vm_swap(last);

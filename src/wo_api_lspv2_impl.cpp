@@ -1106,7 +1106,8 @@ wo_lspv2_lexer* wo_lspv2_lexer_create(const char* src)
             nullopt,
             nullopt,
             make_unique<istringstream>(src),
-            nullopt));
+            nullopt,
+            WOORT_IRv2_DEBUG_NONE));
 }
 void wo_lspv2_lexer_free(wo_lspv2_lexer* lexer_handle)
 {

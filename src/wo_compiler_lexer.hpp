@@ -18,6 +18,8 @@
 #include "wo_source_file_manager.hpp"
 #include "wo_const_string_pool.hpp"
 
+#include "woort_irv2.h"
+
 #ifdef ANSI_WIDE_CHAR_SIGN
 #   undef ANSI_WIDE_CHAR_SIGN
 #   define ANSI_WIDE_CHAR_SIGN L
@@ -303,7 +305,13 @@ namespace wo
             std::vector<std::string> m_temp_virtual_file_path;
             std::optional<woort_vm*> m_macro_vm;
 
-            SharedContext(const std::optional<wo_pstring_t>& source_path);
+            // The debug level of the compilation this lexer tree belongs to;
+            // macro bodies are compiled into CodeEnvs with it.
+            woort_IRv2DebugLevel m_debug_level;
+
+            SharedContext(
+                const std::optional<wo_pstring_t>& source_path,
+                woort_IRv2DebugLevel debug_level);
             ~SharedContext();
             SharedContext(const SharedContext&) = delete;
             SharedContext(SharedContext&&) = delete;
@@ -393,7 +401,11 @@ namespace wo
             std::optional<lexer*> who_import_me,
             const std::optional<wo_pstring_t>& source_path,
             std::optional<std::unique_ptr<std::istream>>&& source_stream,
-            std::optional<wo_pstring_t> source_group);
+            std::optional<wo_pstring_t> source_group,
+            woort_IRv2DebugLevel debug_level);
+
+        // The debug level of the compilation this lexer belongs to.
+        woort_IRv2DebugLevel get_debug_level() const;
     private:
         void    produce_token(lex_type type, std::string&& moved_token_text);
         void    token_pre_begin_here();

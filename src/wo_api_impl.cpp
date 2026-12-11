@@ -245,7 +245,8 @@ compile_result wo::compile_impl(
             append_macro_define_to_this_lexer,
             wstring_pool::get_pstr(real_file_path),
             std::move(source_stream),
-            nullopt);
+            nullopt,
+            debug_level);
 
         if (binary_loading_failed.has_value())
         {

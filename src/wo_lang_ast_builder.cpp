@@ -111,7 +111,8 @@ namespace wo
                         &lex,
                         src_full_path_pstr,
                         std::move(srcfile_stream.value()),
-                        nullopt);
+                        nullopt,
+                        lex.get_debug_level());
 
                     auto imported_ast = parser::parse_program(new_lex);
                     if (imported_ast.has_value())

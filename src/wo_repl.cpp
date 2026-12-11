@@ -73,6 +73,10 @@ struct _wo_ReplSession
     size_t m_line_counter;
     size_t m_repl_seq_num;
 
+    // The debug level of every eval's compilation, kept for its lexer so that
+    // macros defined in the session are compiled with the same level.
+    woort_IRv2DebugLevel m_debug_level;
+
     // Session-stable logical source identity. Every REPL eval's lexer is
     // constructed with this as `source_group`, while each gets a unique
     // `source_path` ("<repl N @ ptr>") for VFS source rendering. This way
@@ -183,6 +187,7 @@ struct repl_tls_guard
     , m_vm(nullopt)
     , m_line_counter(0)
     , m_repl_seq_num(0)
+    , m_debug_level(debug_level)
     , m_repl_group_token(nullptr)
     {
         woort_vm* const vm = woort_vm_create();
@@ -438,7 +443,8 @@ wo_repl_result wo_repl_eval(
         nullopt,
         path_pstr,
         optional<unique_ptr<istream>>(std::move(source_stream)),
-        S->m_repl_group_token);
+        S->m_repl_group_token,
+        S->m_debug_level);
 
     // Inject known imports from prior lines (so stdlib etc. stays visible).
     // Restores the linked-source set, the full import-relationship tree, and
