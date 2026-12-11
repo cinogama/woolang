@@ -1993,7 +1993,7 @@ namespace wo
         if (func->m_LANG_extern_information.has_value())
         {
             const ExternFunction extern_function = resolve_extern_function(func);
-            return m_ircontext.c().extern_closure(
+            return m_ircontext.c().native_closure(
                 extern_function.m_function, extern_function.m_library_name, extern_function.m_symbol_name);
         }
 

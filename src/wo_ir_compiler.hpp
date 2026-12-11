@@ -245,7 +245,7 @@ namespace wo
         /* OPTIONAL */ const woort_IRv2Value* const_box(const woort_IRv2Value* value);
 
         // A NIL, BOOL, INTEGER, HANDLE, REAL or PSTRING constant. For a function
-        // see extern_closure(), prior_function() and mk_closure(); LangContext
+        // see native_closure(), prior_function() and mk_closure(); LangContext
         // builds a struct constant from its fields with const_struct().
         /* OPTIONAL */ const woort_IRv2Value* const_value(const ast::ConstantValue& constant);
 
@@ -254,7 +254,7 @@ namespace wo
         /* OPTIONAL */ const woort_IRv2Value* const_struct(const std::vector<const woort_IRv2Value*>& fields);
 
         // Whether the value came out of a const_* function, const_struct(),
-        // const_closure(), extern_closure() and prior_function() included.
+        // const_closure(), native_closure() and prior_function() included.
         bool is_constant(const woort_IRv2Value* value) const;
 
         // A native function as a call target. library_name / symbol_name let a
@@ -266,7 +266,7 @@ namespace wo
             /* OPTIONAL */ const char* symbol_name);
 
         // An extern function as a value.
-        /* OPTIONAL */ const woort_IRv2Value* extern_closure(
+        /* OPTIONAL */ const woort_IRv2Value* native_closure(
             woort_NativeFunction function,
             /* OPTIONAL */ const char* library_name,
             /* OPTIONAL */ const char* symbol_name);

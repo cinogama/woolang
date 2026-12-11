@@ -516,7 +516,7 @@ namespace wo
         return result;
     }
 
-    const woort_IRv2Value* IRCompiler::extern_closure(
+    const woort_IRv2Value* IRCompiler::native_closure(
         woort_NativeFunction function,
         const char* library_name,
         const char* symbol_name)
@@ -524,7 +524,7 @@ namespace wo
         if (is_abondoned())
             return nullptr;
 
-        const woort_IRv2Value* const result = woort_IRv2_const_extern_closure(
+        const woort_IRv2Value* const result = woort_IRv2_const_native_closure(
             m_compiler, function, library_name, symbol_name);
         if (result == nullptr)
             abondon();
