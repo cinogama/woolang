@@ -2984,33 +2984,23 @@ namespace wo
     {
         if (state == UNPROCESSED)
         {
-            // A struct of a declared type evaluates its values in the order of its
-            // members, an anonymous one in the order written. The process stack runs
-            // the last pushed first.
-            std::vector<ast::AstStructFieldValuePair*> fields(node->m_fields.rbegin(), node->m_fields.rend());
-
             lang_TypeInstance::DeterminedType::Struct* struct_detail_info = nullptr;
             if (node->m_marked_struct_type.has_value())
             {
                 struct_detail_info = node->m_marked_struct_type.value()->m_LANG_determined_type.value()
                     ->get_determined_type().value()->m_external_type_description.m_struct;
-
-                std::sort(fields.begin(), fields.end(),
-                    [struct_detail_info](ast::AstStructFieldValuePair* a, ast::AstStructFieldValuePair* b)
-                    {
-                        return struct_detail_info->m_member_types.at(a->m_name).m_offset
-                            > struct_detail_info->m_member_types.at(b->m_name).m_offset;
-                    });
             }
 
-            for (auto* field : fields)
+            // The values in the order written, be the struct of a declared type or
+            // an anonymous one. The process stack runs the last pushed first.
+            for (auto rit_field = node->m_fields.rbegin(); rit_field != node->m_fields.rend(); ++rit_field)
             {
                 lang_TypeInstance* const expect_type = struct_detail_info != nullptr
-                    ? struct_detail_info->m_member_types.at(field->m_name).m_member_type
-                    : field->m_value->m_LANG_determined_type.value();
+                    ? struct_detail_info->m_member_types.at((*rit_field)->m_name).m_member_type
+                    : (*rit_field)->m_value->m_LANG_determined_type.value();
 
                 m_ircontext.begin_eval_readonly_if_not_ignore(expect_type);
-                WO_CONTINUE_PROCESS(field->m_value);
+                WO_CONTINUE_PROCESS((*rit_field)->m_value);
             }
             return HOLD;
         }
@@ -3019,11 +3009,28 @@ namespace wo
             m_ircontext.apply_eval_result(
                 [&](BytecodeGenerateContext::EvalResult& result)
                 {
+                    // The values arrive in the order they were evaluated, which is the
+                    // order written.
                     std::vector<const woort_IRv2Value*> values;
                     take_eval_values(m_ircontext, node->m_fields.size(), values);
 
-                    // The values arrive in the order they were evaluated, which is the
-                    // order of the members.
+                    if (node->m_marked_struct_type.has_value())
+                    {
+                        // The struct of a declared type is built in the order of its members.
+                        auto* const struct_detail_info = node->m_marked_struct_type.value()
+                            ->m_LANG_determined_type.value()
+                            ->get_determined_type().value()
+                            ->m_external_type_description.m_struct;
+
+                        std::vector<const woort_IRv2Value*> members(values.size());
+                        for (size_t i = 0; i < node->m_fields.size(); ++i)
+                        {
+                            members[(size_t)struct_detail_info
+                                ->m_member_types.at(node->m_fields[i]->m_name).m_offset] = values[i];
+                        }
+                        values = std::move(members);
+                    }
+
                     result.deliver(m_ircontext,
                         m_ircontext.c().mk_struct(values),
                         node->m_LANG_determined_type.value());
