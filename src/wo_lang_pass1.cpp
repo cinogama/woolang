@@ -4359,6 +4359,20 @@ namespace wo
                         case lang_TypeInstance::DeterminedType::ARRAY:
                         case lang_TypeInstance::DeterminedType::VECTOR:
                         {
+                            // One expansion fills at most 255 named parameters: that is
+                            // the widest spread count the code generator can encode. The
+                            // elements past the named parameters of a variadic call are a
+                            // run-time count and are not limited here. Reject oversized
+                            // fills instead of tripping an assert while generating IR.
+                            if (elem_count_to_be_expand > UINT8_MAX)
+                            {
+                                lex.record_lang_error(lexer::msglevel_t::error, unpack,
+                                    diagnose::lang2::err_unpack_named_parameters_too_much{
+                                        elem_count_to_be_expand, (size_t)UINT8_MAX});
+
+                                return FAILED;
+                            }
+
                             expaned_array_or_vec = true;
 
                             auto* array_or_vec_determined_type =

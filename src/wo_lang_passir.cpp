@@ -2425,6 +2425,8 @@ namespace wo
                         }
                         else
                         {
+                            // Type-checking already rejects a fill count above the
+                            // spread limit, so this is an internal invariant now.
                             wo_assert(unpack_requirement.m_require_unpack_count <= UINT8_MAX);
 
                             // Elements of a vector are boxes: one of a primitive type

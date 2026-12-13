@@ -390,6 +390,21 @@ namespace wo
             }
         };
 
+        struct err_unpack_named_parameters_too_much final
+        {
+            size_t m_required;
+            size_t m_limit;
+            std::string render(LangContext* lang) const
+            {
+                return format(u8"数组展开时待填充的具名参数过多，需要填充 %zu 个具名形参, 但一次展开最多填充 %zu 个",
+                    m_required, m_limit);
+            }
+            bool operator==(const err_unpack_named_parameters_too_much& a) const
+            {
+                return m_required == a.m_required && m_limit == a.m_limit;
+            }
+        };
+
         struct err_type_not_accepted_named final
         {
             lang_TypeInstance* m_actual;

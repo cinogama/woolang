@@ -237,6 +237,26 @@ namespace test_irv2_codegen
         });
     }
 
+    // One array/vector expansion fills at most 255 named parameters: asking for more
+    // must be a compile error from the type-check pass, not a crash in the IR generator.
+    // (Elements past the named parameters of a variadic call are a run-time count.)
+    func test_unpack_fill_count_limit_compile_error()
+    {
+        let mut params = "";
+        for (let mut i = 0; i < 256; i += 1)
+        {
+            if (i != 0)
+                params += ", ";
+            params += F"p{i}: int";
+        }
+
+        test::expect_compile_error_contains("unpack_fill_count_limit",
+            "func f(" + params + ")=> int { return 0; }\n"
+                + "let v = [] as array<int>;\n"
+                + "do f(v...);",
+            "展开填充的具名形参过多");
+    }
+
     // -------------------------------------------------------------------------
     // 4. Integer division / modulo checks & div-check pass (commit 9ba42c65)
     // -------------------------------------------------------------------------
@@ -493,6 +513,7 @@ do test::suite("test_irv2_codegen")
     ->case("nothing_expression_propagation", test_irv2_codegen::test_nothing_expression_propagation)
     ->case("call_arg_eval_order_ltr", test_irv2_codegen::test_call_arg_eval_order_ltr)
     ->case("spread_and_variadic_lowering", test_irv2_codegen::test_spread_and_variadic_lowering)
+    ->case("unpack_fill_count_limit_compile_error", test_irv2_codegen::test_unpack_fill_count_limit_compile_error)
     ->case("int_div_mod_checks", test_irv2_codegen::test_int_div_mod_checks)
     ->case("const_struct_pvalue_and_unbox_traps", test_irv2_codegen::test_const_struct_pvalue_and_unbox_traps)
     ->case("multithread_static_once", test_irv2_codegen::test_multithread_static_once)
