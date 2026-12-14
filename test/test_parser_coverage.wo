@@ -100,6 +100,98 @@ namespace test_parser_coverage
         do run_cb(var_void);
     }
 
+    /* Deep nested import chain (64 levels; recursive yyparse hit the Windows
+       1 MB stack ceiling past depth 19 in Debug builds). Covers state-stack
+       nesting, leaf macro visibility at the top, and error unwinding across
+       yyabort, empty source, and missing-file failures. */
+    func test_deep_nested_import()
+    {
+        let depth = 64;
+
+        // 1. Valid 64-deep chain with a macro defined at the deepest leaf.
+        test_assure(test::register_vfile(
+            F"test_deep_import_ok/m_{depth - 1}.wo",
+            @"
+                #macro DEEP_NEST_CONST { return "100"; }
+                pub let v_63 = 1;
+            "@));
+        for (let mut i = depth - 2; i >= 1; i -= 1)
+        {
+            test_assure(test::register_vfile(
+                F"test_deep_import_ok/m_{i}.wo",
+                F"import m_{i + 1};\npub let v_{i} = v_{i + 1} + 1;\nlet c_{i} = DEEP_NEST_CONST!;\n"));
+        }
+        test::compile_and_run_all_modes:<int>(
+            "deep_nested_import_ok",
+            "test_deep_import_ok/m_0.wo",
+            @"
+                import test_deep_import_ok::m_1;
+                extern func run()=> int
+                {
+                    return v_1 + DEEP_NEST_CONST!;
+                }
+            "@,
+            "run",
+            func(mode_label: string, actual: int)
+            {
+                test::expect_eq_msg(actual, 163, mode_label);
+            });
+
+        // 2. Unclosed syntax error at leaf (yyabort) unwinds all frames and
+        //    still lets the root parse report errors after `import`.
+        test_assure(test::register_vfile(
+            F"test_deep_import_abort/m_{depth - 1}.wo",
+            "func broken( {\n"));
+        for (let mut i = depth - 2; i >= 1; i -= 1)
+        {
+            test_assure(test::register_vfile(
+                F"test_deep_import_abort/m_{i}.wo",
+                F"import m_{i + 1};\nlet v_{i} = {i};\n"));
+        }
+        test::expect_compile_error_contains_at(
+            "deep_nested_import_abort_leaf",
+            "test_deep_import_abort/m_0.wo",
+            "import test_deep_import_abort::m_1;\nlet bad = @@@;\n",
+            "意外的: `{`");
+        test::expect_compile_error_contains_at(
+            "deep_nested_import_abort_root_recovery",
+            "test_deep_import_abort/m_0.wo",
+            "import test_deep_import_abort::m_1;\nlet bad = @@@;\n",
+            "意外的: `@`");
+
+        // 3. Empty file at leaf (source_is_empty) unwinds cleanly.
+        test_assure(test::register_vfile(
+            F"test_deep_import_empty/m_{depth - 1}.wo",
+            ""));
+        for (let mut i = depth - 2; i >= 1; i -= 1)
+        {
+            test_assure(test::register_vfile(
+                F"test_deep_import_empty/m_{i}.wo",
+                F"import m_{i + 1};\nlet v_{i} = {i};\n"));
+        }
+        test::expect_compile_error_contains_at(
+            "deep_nested_import_empty",
+            "test_deep_import_empty/m_0.wo",
+            "import test_deep_import_empty::m_1;\nlet ok = 1;\n",
+            "不能编译空的源代码");
+
+        // 4. Missing file at leaf (err_cannot_open_file) unwinds cleanly.
+        test_assure(test::register_vfile(
+            F"test_deep_import_missing/m_{depth - 1}.wo",
+            "import deep_missing_target_xyz;\nlet v = 1;\n"));
+        for (let mut i = depth - 2; i >= 1; i -= 1)
+        {
+            test_assure(test::register_vfile(
+                F"test_deep_import_missing/m_{i}.wo",
+                F"import m_{i + 1};\nlet v_{i} = {i};\n"));
+        }
+        test::expect_compile_error_contains_at(
+            "deep_nested_import_missing",
+            "test_deep_import_missing/m_0.wo",
+            "import test_deep_import_missing::m_1;\nlet ok = 1;\n",
+            "deep_missing_target_xyz");
+    }
+
     func main()
     {
         test_relational_overloads();
@@ -108,6 +200,7 @@ namespace test_parser_coverage
         test_private_field();
         test_where_on_lambdas();
         test_variadic_func_type();
+        test_deep_nested_import();
     }
 }
 

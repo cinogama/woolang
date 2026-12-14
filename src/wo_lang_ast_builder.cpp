@@ -251,8 +251,9 @@ namespace wo
         ///////////////////////////////////////////////////////////////////////
         // Declarations
 
-        optional<AstBase*> build_import(lexer& lex, AstList* path, bool export_imports)
+        optional<AstBase*> build_import(parser::context& ctx, AstList* path, bool export_imports)
         {
+            lexer& lex = ctx.lex;
             string joined_path;
             string filename;
 
@@ -293,18 +294,23 @@ namespace wo
                 auto srcfile_stream = open_virtual_file_stream(src_full_path);
                 if (srcfile_stream)
                 {
-                    lexer new_lex(
+                    auto new_lex = make_unique<lexer>(
                         &lex,
                         src_full_path_pstr,
                         std::move(srcfile_stream.value()),
                         nullopt,
                         lex.get_debug_level());
 
-                    auto imported_ast = parser::parse_program(new_lex);
-                    if (!imported_ast.has_value())
-                        return nullopt;
+                    wo_assert(!ctx.pending_import.has_value());
+                    ctx.pending_import.emplace(parser::context::import_request_t{
+                        std::move(new_lex),
+                        src_full_path_pstr,
+                        export_imports,
+                    });
 
-                    lex.import_ast_tree(imported_ast.value());
+                    // The nested parse runs before the next parser step, and
+                    // records the import relationship once it succeeds.
+                    return new AstEmpty();
                 }
                 else
                 {

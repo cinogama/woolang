@@ -86,9 +86,11 @@ namespace wo
         ///////////////////////////////////////////////////////////////////////
         // Declarations
 
-        /* `import a::b;` parses the file unless this lexer has already linked
-         * it in. It leaves an empty statement, which the lists drop. */
-        std::optional<AstBase*> build_import(lexer& lex, AstList* path, bool export_imports);
+        /* `import a::b;` resolves the file and, unless this compilation has
+         * already linked it in, stages a nested parse on `ctx.pending_import`
+         * so yyparse switches to it before the next parser step. It leaves an
+         * empty statement, which the lists drop. */
+        std::optional<AstBase*> build_import(parser::context& ctx, AstList* path, bool export_imports);
         AstUsingNamespace* build_using_namespace(
             lexer& lex, const std::vector<AstToken*>& namespaces);
         AstNamespace* build_namespace(std::vector<wo_pstring_t> names, AstBase* content);

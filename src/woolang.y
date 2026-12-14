@@ -41,13 +41,39 @@
  * The right-hand side is the `yym` values that end at the top of the parser's
  * value stack. They are handed over in place rather than collected into a
  * container: the collected copy put over 100 KB in yyparse's frame in a debug
- * build, multiplied by every level of a nested `import`. The build call sits
- * in a lambda because it must not be evaluated once an earlier build has
- * failed, when the slots hold nothing left to view. */
+ * build, which every level of a nested `import` used to multiply. The build
+ * call sits in a lambda because it must not be evaluated once an earlier
+ * build has failed, when the slots hold nothing left to view. */
 #define REDUCE(EXPR) (::wo::parser::reduce(*ctx, yystack.l_mark + 1 - yym, yym, [&]() { return (EXPR); }))
 #define PASS(SLOT)   REDUCE(::wo::parser::passed { SLOT })
 #define KEEP(SLOT)   REDUCE(::wo::parser::kept { SLOT })
 #define ABSENT       REDUCE(::wo::parser::no_node {})
+
+/* Nested parses for `import`. build_import leaves the imported source's lexer
+ * in ctx->pending_import; between two parser steps the running parse's state,
+ * which is yyparse's locals, is swapped out for a fresh one over that source,
+ * and swapped back in when it ends. The two are enter_nested_parse and
+ * leave_nested_parse, defined after the generated parser in woolang.tab.cpp. */
+#define YYNEST_LOOP_HOOK                                                       \
+    if (ctx->pending_import.has_value())                                       \
+    {                                                                          \
+        ctx = ::wo::parser::enter_nested_parse(                                \
+            ctx, &yystack, &yychar, &yylval, &yyerrflag, &yynerrs);            \
+        memset(&yyval, 0, sizeof(yyval));                                      \
+        YYINITSTACK();                                                         \
+    }
+
+#define YYNEST_ACCEPT_HOOK                                                     \
+    if (::wo::parser::leave_nested_parse(                                      \
+            ctx, &yystack, &yychar, &yylval, &yyerrflag, &yynerrs,             \
+            &yystate, false))                                                  \
+        goto yyloop;
+
+#define YYNEST_ABORT_HOOK                                                      \
+    if (::wo::parser::leave_nested_parse(                                      \
+            ctx, &yystack, &yychar, &yylval, &yyerrflag, &yynerrs,             \
+            &yystate, true))                                                   \
+        goto yyloop;
 %}
 
 %pure-parser
@@ -325,11 +351,11 @@ SENTENCE
 IMPORT_SENTENCE
     : T_l_import SCOPED_LIST_NORMAL
         {
-            $$ = REDUCE(ast::build_import(ctx->lex, $2.as<ast::AstList>(), false));
+            $$ = REDUCE(ast::build_import(*ctx, $2.as<ast::AstList>(), false));
         }
     | T_l_export T_l_import SCOPED_LIST_NORMAL
         {
-            $$ = REDUCE(ast::build_import(ctx->lex, $3.as<ast::AstList>(), true));
+            $$ = REDUCE(ast::build_import(*ctx, $3.as<ast::AstList>(), true));
         }
     ;
 

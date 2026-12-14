@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <type_traits>
 #include <vector>
@@ -136,23 +137,33 @@ namespace parser
         }
     };
 
+    /* yyparse's two stacks; defined by the generated parser. */
+    struct yy_stackdata;
+
+    /* The parse a nested one runs in place of: its context, and the state
+     * yyparse resumes it with. Defined next to the generated parser. */
+    struct replaced_parse_t;
+    void release_replaced_parse(replaced_parse_t* replaced);
+
+    /* The parse of one source, as the grammar and the generated parser see
+     * it through `ctx`. */
     struct context
     {
         lexer& lex;
         std::optional<bool*> out_is_incomplete;
 
-        context(lexer& lex_instance, std::optional<bool*> out_is_incomplete_flag)
-            : lex(lex_instance)
-            , out_is_incomplete(out_is_incomplete_flag)
-            , has_error_node(false)
-            , source_is_empty(false)
-            , at_eof(false)
-            , lookahead_valid(false)
-            , lookahead{}
-            , result{}
-            , result_valid(false)
-        {
-        }
+        /* The parse parse_program starts, of a lexer its caller owns. */
+        context(lexer& lex_instance, std::optional<bool*> out_is_incomplete_flag);
+
+        /* The parse of an imported source, run in place of another by
+         * enter_nested_parse; it owns the lexer. */
+        explicit context(std::unique_ptr<lexer> source);
+        ~context();
+
+        context(const context&) = delete;
+        context(context&&) = delete;
+        context& operator=(const context&) = delete;
+        context& operator=(context&&) = delete;
 
         /* Set once a build function has failed. The parse goes on to find
          * further syntax errors, but no build function is invoked any more. */
@@ -167,7 +178,51 @@ namespace parser
 
         value result;
         bool result_valid;
+
+        /* An `import` of a source that is not linked in yet, waiting between
+         * two parser steps to be parsed in this parse's place. */
+        struct import_request_t
+        {
+            std::unique_ptr<lexer> source;
+            wo_pstring_t path;
+            bool export_imports;
+        };
+        std::optional<import_request_t> pending_import;
+
+        /* The lexer of the imported source this is the parse of. */
+        std::unique_ptr<lexer> owned_source;
+
+        /* The parse this one runs in place of, and the import that asked for
+         * this one. Empty for the parse parse_program started. */
+        std::unique_ptr<replaced_parse_t, void (*)(replaced_parse_t*)> replaced;
+        wo_pstring_t imported_path;
+        bool export_imports;
     };
+
+    /* Ends a parse that accepted: its tree preceded by those of the sources it
+     * linked in, or nullopt once the parse is found to have failed. This is
+     * also where the REPL learns that its input is incomplete. */
+    std::optional<ast::AstBase*> finish_parse(context& ctx);
+
+    /* `import` nests a parse without nesting yyparse (the YYNEST_* hooks in
+     * woolang.y). What yyparse swaps is its own state: the stacks, the
+     * look-ahead, and the error recovery, handed over through the pointers. */
+
+    /* The parse of `ctx` has reduced `import` of a source not linked in yet
+     * (pending_import): that source is parsed in its place. The state given
+     * is kept with the new parse, and the stacks are left zeroed for the
+     * parser's YYINITSTACK. Returns the context of the new parse. */
+    context* enter_nested_parse(
+        context* ctx, yy_stackdata* stacks, int* lookahead, value* lookahead_value,
+        int* error_flag, int* error_count);
+
+    /* Ends the parse of `ctx` when it runs in place of another, which takes
+     * its tree, or fails its `import` when the parse failed, and resumes with
+     * its state given back. Returns false when there is no such parse: the
+     * parse is the one parse_program started. */
+    bool leave_nested_parse(
+        context*& ctx, yy_stackdata* stacks, int* lookahead, value* lookahead_value,
+        int* error_flag, int* error_count, int* state, bool aborted);
 
     namespace detail
     {

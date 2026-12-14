@@ -124,25 +124,70 @@ namespace parser
         return new ast::AstList();
     }
 
+    context::context(lexer& lex_instance, std::optional<bool*> out_is_incomplete_flag)
+        : lex(lex_instance)
+        , out_is_incomplete(out_is_incomplete_flag)
+        , has_error_node(false)
+        , source_is_empty(false)
+        , at_eof(false)
+        , lookahead_valid(false)
+        , lookahead{}
+        , result{}
+        , result_valid(false)
+        , pending_import(nullopt)
+        , owned_source()
+        , replaced(nullptr, &release_replaced_parse)
+        , imported_path(nullptr)
+        , export_imports(false)
+    {
+    }
+
+    context::context(unique_ptr<lexer> source)
+        : lex(*source)
+        , out_is_incomplete(nullopt)
+        , has_error_node(false)
+        , source_is_empty(false)
+        , at_eof(false)
+        , lookahead_valid(false)
+        , lookahead{}
+        , result{}
+        , result_valid(false)
+        , pending_import(nullopt)
+        , owned_source(std::move(source))
+        , replaced(nullptr, &release_replaced_parse)
+        , imported_path(nullptr)
+        , export_imports(false)
+    {
+    }
+
+    context::~context() = default;
+
     optional<ast::AstBase*> parse_program(lexer& lex, optional<bool*> out_is_incomplete)
     {
         context ctx(lex, out_is_incomplete);
 
+        // The parses of imported sources run between the parser's steps, in
+        // place of this one, and have all ended here.
         if (yyparse(&ctx) != 0)
             return nullopt;
 
-        if (!ctx.result_valid || lex.has_error())
+        return finish_parse(ctx);
+    }
+
+    optional<ast::AstBase*> finish_parse(context& ctx)
+    {
+        if (!ctx.result_valid || ctx.lex.has_error())
             return nullopt;
 
         if (ctx.result.kind == slot_kind::NODE)
-            return lex.merge_imported_ast_trees(ctx.result.ast);
+            return ctx.lex.merge_imported_ast_trees(ctx.result.ast);
 
         if (ctx.source_is_empty)
         {
-            if (out_is_incomplete.has_value())
-                *out_is_incomplete.value() = true;
+            if (ctx.out_is_incomplete.has_value())
+                *ctx.out_is_incomplete.value() = true;
             else
-                (void)lex.record_parser_error(
+                (void)ctx.lex.record_parser_error(
                     lexer::msglevel_t::error,
                     diagnose::lexer::err_source_cannot_be_empty{});
         }

@@ -1,6 +1,7 @@
 /* original parser id follows */
 /* yysccsid[] = "@(#)yaccpar	1.9 (Berkeley) 02/21/93" */
 /* (use YYMAJOR/YYMINOR for ifdefs dependent on parser version) */
+/* woolang: YYNEST_* hooks and YYINITSTACK added for nested parses */
 
 #define YYBYACC 1
 #define YYMAJOR 2
@@ -36,13 +37,39 @@
  * The right-hand side is the `yym` values that end at the top of the parser's
  * value stack. They are handed over in place rather than collected into a
  * container: the collected copy put over 100 KB in yyparse's frame in a debug
- * build, multiplied by every level of a nested `import`. The build call sits
- * in a lambda because it must not be evaluated once an earlier build has
- * failed, when the slots hold nothing left to view. */
+ * build, which every level of a nested `import` used to multiply. The build
+ * call sits in a lambda because it must not be evaluated once an earlier
+ * build has failed, when the slots hold nothing left to view. */
 #define REDUCE(EXPR) (::wo::parser::reduce(*ctx, yystack.l_mark + 1 - yym, yym, [&]() { return (EXPR); }))
 #define PASS(SLOT)   REDUCE(::wo::parser::passed { SLOT })
 #define KEEP(SLOT)   REDUCE(::wo::parser::kept { SLOT })
 #define ABSENT       REDUCE(::wo::parser::no_node {})
+
+/* Nested parses for `import`. build_import leaves the imported source's lexer
+ * in ctx->pending_import; between two parser steps the running parse's state,
+ * which is yyparse's locals, is swapped out for a fresh one over that source,
+ * and swapped back in when it ends. The two are enter_nested_parse and
+ * leave_nested_parse, defined after the generated parser in woolang.tab.cpp. */
+#define YYNEST_LOOP_HOOK                                                       \
+    if (ctx->pending_import.has_value())                                       \
+    {                                                                          \
+        ctx = ::wo::parser::enter_nested_parse(                                \
+            ctx, &yystack, &yychar, &yylval, &yyerrflag, &yynerrs);            \
+        memset(&yyval, 0, sizeof(yyval));                                      \
+        YYINITSTACK();                                                         \
+    }
+
+#define YYNEST_ACCEPT_HOOK                                                     \
+    if (::wo::parser::leave_nested_parse(                                      \
+            ctx, &yystack, &yychar, &yylval, &yyerrflag, &yynerrs,             \
+            &yystate, false))                                                  \
+        goto yyloop;
+
+#define YYNEST_ABORT_HOOK                                                      \
+    if (::wo::parser::leave_nested_parse(                                      \
+            ctx, &yystack, &yychar, &yylval, &yyerrflag, &yynerrs,             \
+            &yystate, true))                                                   \
+        goto yyloop;
 
 #if ! defined(YYSTYPE) && ! defined(YYSTYPE_IS_DECLARED)
 /* Default: YYSTYPE is the semantic value type. */
@@ -1639,7 +1666,7 @@ int      yydebug;
 
 #define YYINITSTACKSIZE 200
 
-typedef struct {
+typedef struct yy_stackdata {
     unsigned stacksize;
     YYINT    *s_base;
     YYINT    *s_mark;
@@ -1706,6 +1733,33 @@ static void yyfreestack(YYSTACKDATA *data)
 #define YYACCEPT goto yyaccept
 #define YYERROR  goto yyerrlab
 
+/* Nested parses. A grammar may run a complete parse over another source in
+ * place of the running one, without calling yyparse recursively: between two
+ * parser steps YYNEST_LOOP_HOOK swaps the running parse out (its state is the
+ * locals named below) for a fresh one, and YYNEST_ACCEPT_HOOK and
+ * YYNEST_ABORT_HOOK swap it back in when that parse ends. A hook that resumes
+ * a suspended parse jumps to yyloop, after freeing the stacks it leaves
+ * behind. */
+#ifndef YYNEST_LOOP_HOOK
+#define YYNEST_LOOP_HOOK /* nothing */
+#endif
+#ifndef YYNEST_ACCEPT_HOOK
+#define YYNEST_ACCEPT_HOOK /* nothing */
+#endif
+#ifndef YYNEST_ABORT_HOOK
+#define YYNEST_ABORT_HOOK /* nothing */
+#endif
+
+/* Starts over with empty stacks: when yyparse is entered, and again where
+ * YYNEST_LOOP_HOOK starts a nested parse. The stacks must be zeroed. */
+#define YYINITSTACK()                                                          \
+    if (yystack.s_base == NULL && yygrowstack(&yystack) == YYENOMEM)           \
+        goto yyoverflow;                                                       \
+    yystack.s_mark = yystack.s_base;                                           \
+    yystack.l_mark = yystack.l_base;                                           \
+    yystate = 0;                                                               \
+    *yystack.s_mark = 0
+
 int
 YYPARSE_DECL()
 {
@@ -1743,13 +1797,10 @@ YYPARSE_DECL()
     memset(&yystack, 0, sizeof(yystack));
 #endif
 
-    if (yystack.s_base == NULL && yygrowstack(&yystack) == YYENOMEM) goto yyoverflow;
-    yystack.s_mark = yystack.s_base;
-    yystack.l_mark = yystack.l_base;
-    yystate = 0;
-    *yystack.s_mark = 0;
+    YYINITSTACK();
 
 yyloop:
+    YYNEST_LOOP_HOOK
     if ((yyn = yydefred[yystate]) != 0) goto yyreduce;
     if (yychar < 0)
     {
@@ -2026,12 +2077,12 @@ case 32:
 break;
 case 33:
 	{
-            yyval = REDUCE(ast::build_import(ctx->lex, yystack.l_mark[0].as<ast::AstList>(), false));
+            yyval = REDUCE(ast::build_import(*ctx, yystack.l_mark[0].as<ast::AstList>(), false));
         }
 break;
 case 34:
 	{
-            yyval = REDUCE(ast::build_import(ctx->lex, yystack.l_mark[0].as<ast::AstList>(), true));
+            yyval = REDUCE(ast::build_import(*ctx, yystack.l_mark[0].as<ast::AstList>(), true));
         }
 break;
 case 35:
@@ -3824,10 +3875,12 @@ yyoverflow:
     YYERROR_CALL("yacc stack overflow");
 
 yyabort:
+    YYNEST_ABORT_HOOK
     yyfreestack(&yystack);
     return (1);
 
 yyaccept:
+    YYNEST_ACCEPT_HOOK
     yyfreestack(&yystack);
     return (0);
 }
