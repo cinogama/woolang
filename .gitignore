@@ -353,7 +353,6 @@ CTestTestfile.cmake
 _deps
 
 /CMakeSettings.json
-/AGENTS.md
 /src/wo_commit_sha.hpp
 
 /out/
