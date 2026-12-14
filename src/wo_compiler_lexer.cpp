@@ -1063,7 +1063,7 @@ extern func macro_entry(lexer: std::lexer)=> string
             }
             case lex_type::l_line_comment:
             case lex_type::l_block_comment:
-            case lex_type::L_shebang_comment:
+            case lex_type::l_shebang_comment:
                 if (ignore_comment)
                 {
                     _m_peeked_tokens.pop();
@@ -1506,7 +1506,7 @@ extern func macro_entry(lexer: std::lexer)=> string
                 if (ignore_comment)
                     goto label_comment_skipped_and_re_continue_here;
                 else
-                    return produce_token(lex_type::L_shebang_comment, std::move(token_literal_result));
+                    return produce_token(lex_type::l_shebang_comment, std::move(token_literal_result));
             }
 
             // ATTENTION, SECURE:

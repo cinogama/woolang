@@ -38,7 +38,6 @@ namespace wo
         // Operators
         l_eof = -1,
         l_error = 0,
-        l_empty,                // [empty]
         l_identifier,           // identifier.
         l_literal_integer,      // 1 233 0x123456 0b1101001 032
         l_literal_handle,       // 0L 256L 0xFFL
@@ -142,7 +141,7 @@ namespace wo
         // Comments
         l_line_comment,
         l_block_comment,
-        L_shebang_comment,
+        l_shebang_comment,
 
         // Others
         l_macro,

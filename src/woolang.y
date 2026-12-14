@@ -12,8 +12,8 @@
  * includes it inside namespace wo::parser; yylex/yyerror are declared in
  * wo_lang_parser.hpp.
  *
- * Terminals are declared with explicit values `lex_type + 300`; the lexer
- * never emits l_empty any more, so optional constructs use empty rules.
+ * Terminals are declared with explicit values `lex_type + 300`; optional
+ * constructs use empty rules.
  *
  * Known LALR boundary changes:
  *   - An empty `{}` in *statement* position is parsed as an empty block;
@@ -56,7 +56,7 @@
 %start PROGRAM_AUGMENTED
 
 /* Binding an `else` to the nearest `if` (the old grammar encoded this with
- * l_empty's lower priority; yacc expresses it with precedence). */
+ * a lower-priority placeholder token; yacc expresses it with precedence). */
 %nonassoc LOWER_THAN_ELSE
 %nonassoc LOWER_THAN_RIGHT_CURLY
 %nonassoc LOWER_THAN_LEFT_BRACKETS
@@ -69,105 +69,105 @@
 %expect 0
 
 /* 99 terminals used by the grammar; values = lex_type + 300. */
-%token T_l_add 314
-%token T_l_add_assign 320
-%token T_l_alias 359
-%token T_l_as 360
-%token T_l_assign 319
-%token T_l_at 361
-%token T_l_bind_monad 352
-%token T_l_break 362
-%token T_l_comma 313
-%token T_l_continue 363
-%token T_l_defer 364
-%token T_l_direct 349
-%token T_l_div 317
-%token T_l_div_assign 323
-%token T_l_do 365
-%token T_l_double_index_point 345
-%token T_l_else 366
-%token T_l_enum 367
-%token T_l_equal 331
-%token T_l_export 368
-%token T_l_extern 369
-%token T_l_false 370
-%token T_l_for 371
-%token T_l_format_string 310
-%token T_l_format_string_begin 309
-%token T_l_format_string_end 311
-%token T_l_func 372
-%token T_l_function_result 351
-%token T_l_identifier 302
-%token T_l_if 373
-%token T_l_immut 374
-%token T_l_import 375
-%token T_l_index_begin 347
-%token T_l_index_end 348
-%token T_l_index_point 344
-%token T_l_internal 376
-%token T_l_inv_direct 350
-%token T_l_is 377
-%token T_l_lambda 378
-%token T_l_land 337
-%token T_l_larg 336
-%token T_l_larg_or_equal 333
-%token T_l_left_brackets 354
-%token T_l_left_curly_braces 356
-%token T_l_less 335
-%token T_l_less_or_equal 334
-%token T_l_let 379
-%token T_l_literal_char 308
-%token T_l_literal_handle 304
-%token T_l_literal_integer 303
-%token T_l_literal_raw_string 307
-%token T_l_literal_real 305
-%token T_l_literal_string 306
-%token T_l_lnot 340
-%token T_l_local 380
-%token T_l_lor 338
-%token T_l_macro 402
-%token T_l_map_monad 353
-%token T_l_match 381
-%token T_l_mod 318
-%token T_l_mod_assign 324
-%token T_l_mul 316
-%token T_l_mul_assign 322
-%token T_l_mut 382
-%token T_l_namespace 383
-%token T_l_nil 384
-%token T_l_not_equal 332
-%token T_l_operator 385
-%token T_l_or 339
-%token T_l_pub 386
-%token T_l_question 358
-%token T_l_raw 387
-%token T_l_return 388
-%token T_l_right_brackets 355
-%token T_l_right_curly_braces 357
-%token T_l_scopeing 341
-%token T_l_semicolon 312
-%token T_l_static 389
-%token T_l_struct 390
-%token T_l_sub 315
-%token T_l_sub_assign 321
-%token T_l_template_using_begin 342
-%token T_l_true 391
-%token T_l_type 392
-%token T_l_typeid 393
-%token T_l_typemark 343
-%token T_l_typeof 394
-%token T_l_union 395
-%token T_l_unknown_token 403
-%token T_l_using 396
-%token T_l_value_add_assign 326
-%token T_l_value_assign 325
-%token T_l_value_div_assign 329
-%token T_l_value_mod_assign 330
-%token T_l_value_mul_assign 328
-%token T_l_value_sub_assign 327
-%token T_l_variadic_sign 346
-%token T_l_where 397
-%token T_l_while 398
+%token T_l_add 313
+%token T_l_add_assign 319
+%token T_l_alias 358
+%token T_l_as 359
+%token T_l_assign 318
+%token T_l_at 360
+%token T_l_bind_monad 351
+%token T_l_break 361
+%token T_l_comma 312
+%token T_l_continue 362
+%token T_l_defer 363
+%token T_l_direct 348
+%token T_l_div 316
+%token T_l_div_assign 322
+%token T_l_do 364
+%token T_l_double_index_point 344
+%token T_l_else 365
+%token T_l_enum 366
+%token T_l_equal 330
+%token T_l_export 367
+%token T_l_extern 368
+%token T_l_false 369
+%token T_l_for 370
+%token T_l_format_string 309
+%token T_l_format_string_begin 308
+%token T_l_format_string_end 310
+%token T_l_func 371
+%token T_l_function_result 350
+%token T_l_identifier 301
+%token T_l_if 372
+%token T_l_immut 373
+%token T_l_import 374
+%token T_l_index_begin 346
+%token T_l_index_end 347
+%token T_l_index_point 343
+%token T_l_internal 375
+%token T_l_inv_direct 349
+%token T_l_is 376
+%token T_l_lambda 377
+%token T_l_land 336
+%token T_l_larg 335
+%token T_l_larg_or_equal 332
+%token T_l_left_brackets 353
+%token T_l_left_curly_braces 355
+%token T_l_less 334
+%token T_l_less_or_equal 333
+%token T_l_let 378
+%token T_l_literal_char 307
+%token T_l_literal_handle 303
+%token T_l_literal_integer 302
+%token T_l_literal_raw_string 306
+%token T_l_literal_real 304
+%token T_l_literal_string 305
+%token T_l_lnot 339
+%token T_l_local 379
+%token T_l_lor 337
+%token T_l_macro 401
+%token T_l_map_monad 352
+%token T_l_match 380
+%token T_l_mod 317
+%token T_l_mod_assign 323
+%token T_l_mul 315
+%token T_l_mul_assign 321
+%token T_l_mut 381
+%token T_l_namespace 382
+%token T_l_nil 383
+%token T_l_not_equal 331
+%token T_l_operator 384
+%token T_l_or 338
+%token T_l_pub 385
+%token T_l_question 357
+%token T_l_raw 386
+%token T_l_return 387
+%token T_l_right_brackets 354
+%token T_l_right_curly_braces 356
+%token T_l_scopeing 340
+%token T_l_semicolon 311
+%token T_l_static 388
+%token T_l_struct 389
+%token T_l_sub 314
+%token T_l_sub_assign 320
+%token T_l_template_using_begin 341
+%token T_l_true 390
+%token T_l_type 391
+%token T_l_typeid 392
+%token T_l_typemark 342
+%token T_l_typeof 393
+%token T_l_union 394
+%token T_l_unknown_token 402
+%token T_l_using 395
+%token T_l_value_add_assign 325
+%token T_l_value_assign 324
+%token T_l_value_div_assign 328
+%token T_l_value_mod_assign 329
+%token T_l_value_mul_assign 327
+%token T_l_value_sub_assign 326
+%token T_l_variadic_sign 345
+%token T_l_where 396
+%token T_l_while 397
 
 %%
 

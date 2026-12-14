@@ -53,15 +53,15 @@ namespace test_token_type
     pub func main()
     {
         // Numeric contract: token_type == lex_type ordinal.
-        test_equal(std::token_type::l_import as int, 75);
-        test_equal(std::token_type::l_internal as int, 76);
-        test_equal(std::token_type::l_is as int, 77);
-        test_equal(std::token_type::l_local as int, 80);
-        test_equal(std::token_type::l_pub as int, 86);
-        test_equal(std::token_type::l_raw as int, 87);
-        test_equal(std::token_type::l_type as int, 92);
-        test_equal(std::token_type::l_unknown_token as int, 103);
-        test_equal(std::token_type::lex_type_COUNT as int, 104);
+        test_equal(std::token_type::l_import as int, 74);
+        test_equal(std::token_type::l_internal as int, 75);
+        test_equal(std::token_type::l_is as int, 76);
+        test_equal(std::token_type::l_local as int, 79);
+        test_equal(std::token_type::l_pub as int, 85);
+        test_equal(std::token_type::l_raw as int, 86);
+        test_equal(std::token_type::l_type as int, 91);
+        test_equal(std::token_type::l_unknown_token as int, 102);
+        test_equal(std::token_type::lex_type_COUNT as int, 103);
 
         // Simple macro expansion still works.
         test_equal(test_token_type_value!, 42);

@@ -533,7 +533,6 @@ typedef enum _wo_lspv2_lexer_token
     /* Operators & Literals */
     WO_LSPV2_TOKEN_EOF = -1,                /**< @brief End of input. */
     WO_LSPV2_TOKEN_ERROR = 0,               /**< @brief Lexer error. */
-    WO_LSPV2_TOKEN_EMPTY,                   /**< @brief Empty token. */
     WO_LSPV2_TOKEN_IDENTIFIER,              /**< @brief Identifier. */
     WO_LSPV2_TOKEN_LITERAL_INTEGER,         /**< @brief Integer literal (e.g. 1, 0x1234). */
     WO_LSPV2_TOKEN_LITERAL_HANDLE,          /**< @brief Handle literal (e.g. 0L, 0xFFL). */
