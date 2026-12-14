@@ -1,7 +1,6 @@
 #include "wo_afx.hpp"
 
 #include "wo_lang_ast_builder.hpp"
-#include "wo_lang_parser.hpp"
 
 namespace wo
 {
@@ -12,93 +11,280 @@ namespace wo
     {
         namespace
         {
-            auto _process_template_params(const optional<AstList*>& template_params)
-                -> optional<vector<AstTemplateParam*>>
+            /* The `...` that may close a list of parameters or of types. */
+            bool is_variadic_marker(const AstBase* node)
             {
-                if (template_params)
-                {
-                    vector<AstTemplateParam*> template_param_list;
-                    for (auto& param : template_params.value()->m_list)
-                    {
-                        wo_assert(param->node_type == AstBase::AST_TEMPLATE_PARAM);
-                        template_param_list.push_back(static_cast<AstTemplateParam*>(param));
-                    }
-                    return template_param_list;
-                }
+                return node->node_type == AstBase::AST_TOKEN;
+            }
+
+            /* An element of a list the grammar declares with more than one
+             * element type, e.g. a parameter or the `...` that closes the
+             * list. */
+            template<typename T>
+            T* is_a(AstBase* node)
+            {
+                return parser::detail::element<T>(node);
+            }
+
+            wo_pstring_t name_of(const AstToken* written)
+            {
+                return written->m_token.identifier;
+            }
+
+            /* The last name of a path is the one looked up, the others are
+             * its scope. */
+            wo_pstring_t split_path(vector<wo_pstring_t>& path)
+            {
+                wo_assert(!path.empty());
+
+                auto* name = path.back();
+                path.pop_back();
+                return name;
+            }
+
+            /* `x =>> f` is `bind(x, f)`, `x ->> f` is `map(x, f)`. */
+            AstValueFunctionCall* build_monad_call(
+                wo_pstring_t monad, AstValueBase* value, AstValueBase* function)
+            {
+                auto* monad_identifier = new AstIdentifier(monad);
+                auto* monad_variable = new AstValueVariable(monad_identifier);
+                auto* monad_call = new AstValueFunctionCall(true, monad_variable, { value, function });
+
+                // Update source location
+                monad_identifier->source_location = value->source_location;
+                monad_variable->source_location = value->source_location;
+
+                return monad_call;
+            }
+
+            /* `expression as string`, whose type is located where `at` was. */
+            AstValueTypeCast* cast_to_string(AstValueBase* value, const AstBase::source_location_t& at)
+            {
+                auto* string_identifier = new AstIdentifier(WO_PSTR(string), nullopt, {}, true);
+                auto* string_type = new AstTypeHolder(string_identifier);
+                auto* cast = new AstValueTypeCast(string_type, value, false);
+
+                // Update source location
+                string_identifier->source_location = at;
+                string_type->source_location = at;
+
+                return cast;
+            }
+
+        /* A named function is a `let` of one lambda: `func f(..) {}`
+             * defines the variable `f`. */
+            AstVariableDefines* define_function(
+                const optional<AstDeclareAttribue*>& attribute,
+                AstToken* name,
+                const optional<template_params_t>& template_params,
+                AstValueFunction* function)
+            {
+                auto* pattern = new AstPatternSingle(false, name_of(name), template_params);
+                auto* definition = new AstVariableDefineItem(pattern, function);
+
+                auto* defines = new AstVariableDefines(attribute);
+                defines->m_definitions.push_back(definition);
+
+                // Update source location
+                function->source_location = name->source_location;
+                pattern->source_location = name->source_location;
+                definition->source_location = name->source_location;
+
+                return defines;
+            }
+        }
+
+        ///////////////////////////////////////////////////////////////////////
+        // Views of the slots the generic ones in wo_lang_parser.hpp cannot name.
+
+        optional<accessc_attrib> access_modifier(const parser::value& modifier)
+        {
+            if (modifier.is_absent())
                 return nullopt;
-            }
+
+            auto access = modifier.as<AstDeclareAttribue>()->m_access;
+            wo_assert(access.has_value(), "An access modifier that carries none.");
+            return access;
         }
 
-        namespace
+        vector<wo_pstring_t> names(const parser::value& identifiers)
         {
-            auto _process_access_modifier(const astnode_builder::inputs_t& input, size_t index)
-                -> optional<AstDeclareAttribue::accessc_attrib>
+            vector<wo_pstring_t> result;
+            for (auto* written : parser::items<AstToken>(identifiers))
+                result.push_back(name_of(written));
+            return result;
+        }
+
+        AstBase* block_content(const parser::value& block)
+        {
+            AstBase* node = block.as();
+            if (node->node_type == AstBase::AST_SCOPE)
+                return static_cast<AstScope*>(node)->m_body;
+
+            return node;
+        }
+
+        optional<AstScope*> type_block(const parser::value& block)
+        {
+            if (block.is_absent())
+                return nullopt;
+
+            // `{}` declares nothing, like `;`.
+            AstBase* node = block.as();
+            if (node->node_type == AstBase::AST_EMPTY)
+                return nullopt;
+
+            return is_a<AstScope>(node);
+        }
+
+        type_scoped_path type_scoped_path_of(const parser::value& path)
+        {
+            const auto& nodes = path.as<AstList>()->m_list;
+            wo_assert(nodes.size() >= 2, "typeof(T)::name needs a name after the type.");
+
+            type_scoped_path result{};
+            result.from_type = is_a<AstTypeHolder>(nodes.front());
+            for (size_t i = 1; i < nodes.size(); ++i)
+                result.names.push_back(name_of(is_a<AstToken>(nodes[i])));
+            return result;
+        }
+
+        function_parameters parameters(lexer& lex, const parser::value& list)
+        {
+            function_parameters result{};
+            for (auto* node : list.as<AstList>()->m_list)
             {
-                if (WO_IS_EMPTY(index))
-                    return nullopt;
+                if (result.is_variadic)
+                    (void)lex.record_lang_error(
+                        lexer::msglevel_t::error, node,
+                        diagnose::parser::err_arg_define_after_variadic{});
 
-                AstToken* describe =
-                    static_cast<AstToken*>(WO_NEED_AST_TYPE(index, AstBase::AST_TOKEN));
-
-                switch (describe->m_token.type)
-                {
-                case lex_type::l_pub:
-                    return AstDeclareAttribue::accessc_attrib::PUBLIC;
-                case lex_type::l_local:
-                    return AstDeclareAttribue::accessc_attrib::LOCAL;
-                case lex_type::l_internal:
-                    return AstDeclareAttribue::accessc_attrib::INTERNAL;
-                default:
-                    wo_error("Unknown attribute.");
-                    return nullopt;
-                }
+                if (is_variadic_marker(node))
+                    result.is_variadic = true;
+                else
+                    result.items.push_back(is_a<AstFunctionParameterDeclare>(node));
             }
+            return result;
         }
 
-        auto pass_mark_label::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            token label = WO_NEED_TOKEN(0);
-            auto* node = WO_NEED_AST(2);
+        ///////////////////////////////////////////////////////////////////////
+        // Sentences
 
-            return new AstLabeled(label.identifier, node);
-        }
-        auto pass_import_files::build(lexer& lex, const astnode_builder::inputs_t& input)-> produce
+        AstEmpty* empty_statement()
         {
-            wo_test(input.size() == 2 || input.size() == 3);
-            string path;
+            return new AstEmpty();
+        }
+
+        AstScope* as_block(AstBase* sentence)
+        {
+            if (sentence->node_type == AstBase::AST_SCOPE)
+                return static_cast<AstScope*>(sentence);
+
+            return new AstScope(sentence);
+        }
+
+        AstEchoForREPL* build_echo_for_repl(AstValueBase* expression)
+        {
+            return new AstEchoForREPL(expression);
+        }
+
+        AstLabeled* build_labeled(wo_pstring_t label, AstBase* loop)
+        {
+            return new AstLabeled(label, loop);
+        }
+
+        AstBreak* build_break(optional<wo_pstring_t> label)
+        {
+            return new AstBreak(label);
+        }
+
+        AstContinue* build_continue(optional<wo_pstring_t> label)
+        {
+            return new AstContinue(label);
+        }
+
+        AstReturn* build_return(optional<AstValueBase*> value)
+        {
+            return new AstReturn(value);
+        }
+
+        AstDefer* build_defer(AstScope* body)
+        {
+            body->m_is_defer_scope = true;
+            return new AstDefer(body);
+        }
+
+        AstIf* build_if(AstValueBase* condition, AstBase* body, optional<AstBase*> else_body)
+        {
+            return new AstIf(condition, body, else_body);
+        }
+
+        AstWhile* build_while(AstValueBase* condition, AstScope* body)
+        {
+            return new AstWhile(condition, body);
+        }
+
+        AstFor* build_for(
+            optional<AstBase*> initial,
+            optional<AstValueBase*> condition,
+            optional<AstValueBase*> step,
+            AstScope* body)
+        {
+            return new AstFor(initial, condition, step, body);
+        }
+
+        AstForeach* build_foreach(AstPatternBase* pattern, AstValueBase* container, AstScope* body)
+        {
+            return new AstForeach(pattern, container, body);
+        }
+
+        AstMatch* build_match(AstValueBase* value, vector<AstMatchCase*> cases)
+        {
+            return new AstMatch(value, cases);
+        }
+
+        AstMatchCase* build_match_case(AstPatternBase* pattern, AstScope* body)
+        {
+            return new AstMatchCase(pattern, body);
+        }
+
+        ///////////////////////////////////////////////////////////////////////
+        // Declarations
+
+        optional<AstBase*> build_import(lexer& lex, AstList* path, bool export_imports)
+        {
+            string joined_path;
             string filename;
 
-            bool is_export_import = input.size() == 3;
-            AstList* import_scopes = static_cast<AstList*>(
-                WO_NEED_AST_TYPE(is_export_import ? 2 : 1, AstBase::AST_LIST));
-
             // Reserve some space to avoid repeated reallocations when concatenating path components.
-            path.reserve(import_scopes->m_list.size() * 8 + 16);
+            joined_path.reserve(path->m_list.size() * 8 + 16);
 
             bool first = true;
-            for (auto* scope : import_scopes->m_list)
+            for (auto* scope : path->m_list)
             {
-                AstToken* scope_token = static_cast<AstToken*>(scope);
-
-                filename = *scope_token->m_token.identifier;
+                filename = *name_of(is_a<AstToken>(scope));
 
                 if (first)
                     first = false;
                 else
-                    path += "/";
+                    joined_path += "/";
 
-                path += filename;
+                joined_path += filename;
             }
 
             // try canonical candidate paths without reconstructing strings multiple times
-            const string candidate1 = path + ".wo";
+            const string candidate1 = joined_path + ".wo";
             string src_full_path;
             if (!check_virtual_file_path(candidate1, optional(&lex), &src_full_path))
             {
-                const string candidate2 = path + "/" + filename + ".wo";
+                const string candidate2 = joined_path + "/" + filename + ".wo";
                 if (!check_virtual_file_path(candidate2, optional(&lex), &src_full_path))
-                    return token{ lex.record_lang_error(
-                        lexer::msglevel_t::error, import_scopes, diagnose::parser::err_cannot_open_file{path.c_str()}) };
+                {
+                    (void)lex.record_lang_error(
+                        lexer::msglevel_t::error, path,
+                        diagnose::parser::err_cannot_open_file{ joined_path.c_str() });
+                    return nullopt;
+                }
             }
 
             wo_pstring_t src_full_path_pstr = wstring_pool::get_pstr(src_full_path);
@@ -115,1835 +301,801 @@ namespace wo
                         lex.get_debug_level());
 
                     auto imported_ast = parser::parse_program(new_lex);
-                    if (imported_ast.has_value())
-                        lex.import_ast_tree((ast_basic*)imported_ast.value());
-                    else
-                        return token{ lex_type::l_error };
+                    if (!imported_ast.has_value())
+                        return nullopt;
+
+                    lex.import_ast_tree(imported_ast.value());
                 }
                 else
-                    return token{ lex.record_lang_error(
-                        lexer::msglevel_t::error, import_scopes, diagnose::parser::err_cannot_open_file{path.c_str()}) };
+                {
+                    (void)lex.record_lang_error(
+                        lexer::msglevel_t::error, path,
+                        diagnose::parser::err_cannot_open_file{ joined_path.c_str() });
+                    return nullopt;
+                }
             }
 
             // Record import relationship.
-            lex.record_import_relationship(src_full_path_pstr, is_export_import);
+            lex.record_import_relationship(src_full_path_pstr, export_imports);
 
             return new AstEmpty();
         }
-        auto pass_using_namespace::build(lexer& lex, const astnode_builder::inputs_t& input)-> produce
+
+        AstUsingNamespace* build_using_namespace(lexer& lex, const vector<AstToken*>& namespaces)
         {
-            AstList* using_namespace_list = static_cast<AstList*>(WO_NEED_AST_TYPE(2, AstBase::AST_LIST));
-
             vector<wo_pstring_t> used_namespaces;
-            for (auto& ns : using_namespace_list->m_list)
+            for (auto* namespace_token : namespaces)
             {
-                wo_assert(ns->node_type == AstBase::AST_TOKEN);
-                AstToken* ns_token = static_cast<AstToken*>(ns);
-
-                auto* namespace_pstr = ns_token->m_token.identifier;
+                auto* namespace_pstr = name_of(namespace_token);
                 if (namespace_pstr == WO_PSTR(unsafe))
-                    lex.record_lang_error(lexer::msglevel_t::error, ns_token, diagnose::parser::err_cannot_using_unsafe{});
+                    (void)lex.record_lang_error(
+                        lexer::msglevel_t::error, namespace_token,
+                        diagnose::parser::err_cannot_using_unsafe{});
 
                 used_namespaces.push_back(namespace_pstr);
             }
 
             return new AstUsingNamespace(used_namespaces);
         }
-        auto pass_empty::build(lexer&, const astnode_builder::inputs_t&)-> produce
-        {
-            return new AstEmpty();
-        }
-        auto pass_token::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            return new AstToken(WO_NEED_TOKEN(0));
-        }
-        auto pass_useless_token::build(lexer& lex, const astnode_builder::inputs_t& input)->produce
-        {
-            return token{
-                lex.record_parser_error(
-                    lexer::msglevel_t::error, diagnose::lexer::err_unexpected_token{WO_NEED_TOKEN(0).identifier->c_str()}) };
-        }
-        auto pass_enum_item_create::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            auto attrib = _process_access_modifier(input, 0);
-            token name = WO_NEED_TOKEN(1);
 
-            if (input.size() == 4)
+        AstNamespace* build_namespace(vector<wo_pstring_t> nested_names, AstBase* content)
+        {
+            // `namespace a::b {}` nests: b is the inner one.
+            AstBase* const body = content;
+            for (auto name = nested_names.rbegin(); name != nested_names.rend(); ++name)
             {
-                // ITEM = $INTVAL
-                auto* initval = WO_NEED_AST_VALUE(3);
-                return new AstEnumItem(attrib, name.identifier, initval);
-            }
-            return new AstEnumItem(attrib, name.identifier, nullopt);
-        }
-        auto pass_enum_finalize::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            optional<AstDeclareAttribue*> attrib = nullopt;
-            optional<AstDeclareAttribue::accessc_attrib> construct_attribute =
-                _process_access_modifier(input, 2);
-            AstToken* enum_name = static_cast<AstToken*>(WO_NEED_AST_TYPE(3, AstBase::AST_TOKEN));
-            AstList* enum_items = static_cast<AstList*>(WO_NEED_AST_TYPE(5, AstBase::AST_LIST));
+                if (content != body)
+                    content->source_location = body->source_location;
 
-            if (!WO_IS_EMPTY(0))
-                attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(0, AstBase::AST_DECLARE_ATTRIBUTE));
-
-            vector<AstEnumItem*> items;
-            for (auto& item : enum_items->m_list)
-            {
-                wo_assert(item->node_type == AstBase::AST_ENUM_ITEM);
-                items.push_back(static_cast<AstEnumItem*>(item));
+                content = new AstNamespace(*name, content);
             }
 
-            return new AstEnumDeclare(attrib, construct_attribute, enum_name, items);
+            wo_assert(!nested_names.empty());
+            return static_cast<AstNamespace*>(content);
         }
-        auto pass_namespace::build(lexer&, const astnode_builder::inputs_t& input)-> produce
+
+        AstList* build_type_declaration(AstTypeDeclare* type, optional<AstScope*> block)
         {
-            AstList* space_names = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-            auto* body_of_space = WO_NEED_AST(2);
+            auto* result = new AstList();
+            result->m_list.push_back(type);
 
-            if (body_of_space->node_type == AstBase::AST_SCOPE)
-                body_of_space = static_cast<AstScope*>(body_of_space)->m_body;
-
-            AstBase* content = body_of_space;
-
-            auto names_rend = space_names->m_list.rend();
-            for (auto ridx = space_names->m_list.rbegin(); ridx != names_rend; ++ridx)
+            if (block)
             {
-                if (content != body_of_space)
-                    content->source_location = body_of_space->source_location;
+                AstBase* content = block.value()->m_body;
+                auto* typed_namespace = new AstNamespace(type->m_typename, content);
+                typed_namespace->source_location = content->source_location;
 
-                AstToken* name_token = static_cast<AstToken*>(*ridx);
-                wo_assert(name_token->node_type == AstBase::AST_TOKEN);
-
-                wo_pstring_t space_name = name_token->m_token.identifier;
-                AstNamespace* new_space = new AstNamespace(space_name, content);
-
-                content = new_space;
+                result->m_list.push_back(typed_namespace);
             }
 
-            return content;
+            return result;
         }
-        auto pass_type_declare::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        AstTypeDeclare* build_type_declare(
+            optional<AstDeclareAttribue*> attribute,
+            wo_pstring_t name,
+            optional<template_params_t> template_params,
+            optional<accessc_attrib> construct_access,
+            AstTypeHolder* base)
         {
-            optional<AstDeclareAttribue*> attrib = nullopt;
-            token new_type_name = WO_NEED_TOKEN(2);
-            optional<AstList*> template_params = nullopt;
-            optional<AstDeclareAttribue::accessc_attrib> construct_attribute =
-                _process_access_modifier(input, 5);
-            AstTypeHolder* base_type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(6, AstBase::AST_TYPE_HOLDER));
-
-            wo_pstring_t type_name = new_type_name.identifier;
-
-            if (!WO_IS_EMPTY(0))
-                attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(0, AstBase::AST_DECLARE_ATTRIBUTE));
-            if (!WO_IS_EMPTY(3))
-                template_params = static_cast<AstList*>(WO_NEED_AST_TYPE(3, AstBase::AST_LIST));
-
-            optional<vector<AstTemplateParam*>> in_type_template_params =
-                _process_template_params(template_params);
-
-            return new AstTypeDeclare(attrib, construct_attribute, type_name, in_type_template_params, base_type);
+            return new AstTypeDeclare(attribute, construct_access, name, template_params, base);
         }
-        auto pass_type_declare_namespace::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            AstTypeDeclare* type_declare =
-                static_cast<AstTypeDeclare*>(WO_NEED_AST_TYPE(0, AstBase::AST_TYPE_DECLARE));
-            optional<AstBase*> in_block_sentence = nullopt;
 
-            if (!WO_IS_EMPTY(1))
+        AstAliasTypeDeclare* build_alias_type(
+            optional<AstDeclareAttribue*> attribute,
+            wo_pstring_t name,
+            optional<template_params_t> template_params,
+            AstTypeHolder* target)
+        {
+            return new AstAliasTypeDeclare(attribute, name, template_params, target);
+        }
+
+        AstAliasValueDeclare* build_alias_value(
+            optional<AstDeclareAttribue*> attribute,
+            wo_pstring_t name,
+            optional<template_params_t> template_params,
+            AstIdentifier* target)
+        {
+            return new AstAliasValueDeclare(attribute, name, template_params, target);
+        }
+
+        AstEnumItem* build_enum_item(
+            optional<accessc_attrib> access, wo_pstring_t name,
+            optional<AstValueBase*> value)
+        {
+            return new AstEnumItem(access, name, value);
+        }
+
+        AstEnumDeclare* build_enum_declare(
+            optional<AstDeclareAttribue*> attribute,
+            optional<accessc_attrib> construct_access,
+            AstToken* name,
+            vector<AstEnumItem*> items)
+        {
+            return new AstEnumDeclare(attribute, construct_access, name, items);
+        }
+
+        AstUnionItem* build_union_item(
+            optional<accessc_attrib> access, wo_pstring_t label,
+            optional<AstTypeHolder*> type)
+        {
+            return new AstUnionItem(access, label, type);
+        }
+
+        AstUnionDeclare* build_union_declare(
+            optional<AstDeclareAttribue*> attribute,
+            optional<accessc_attrib> construct_access,
+            AstToken* name,
+            optional<template_params_t> template_params,
+            vector<AstUnionItem*> items)
+        {
+            return new AstUnionDeclare(attribute, construct_access, name, template_params, items);
+        }
+
+        AstDeclareAttribue* build_declare_attribute(lifecycle_attrib lifecycle)
+        {
+            auto* attribute = new AstDeclareAttribue();
+            attribute->m_lifecycle = lifecycle;
+            return attribute;
+        }
+
+        AstDeclareAttribue* build_declare_attribute(external_attrib external)
+        {
+            auto* attribute = new AstDeclareAttribue();
+            attribute->m_external = external;
+            return attribute;
+        }
+
+        AstDeclareAttribue* build_declare_attribute(accessc_attrib access)
+        {
+            auto* attribute = new AstDeclareAttribue();
+            attribute->m_access = access;
+            return attribute;
+        }
+
+        optional<AstBase*> merge_declare_attributes(
+            lexer& lex, AstDeclareAttribue* attribute, AstDeclareAttribue* modifier)
+        {
+            const auto is_repeated = [&lex, &modifier](bool already_declared) -> bool
+                {
+                    if (!already_declared)
+                        return false;
+
+                    (void)lex.record_lang_error(
+                        lexer::msglevel_t::error, modifier,
+                        diagnose::parser::err_repeat_attribute{});
+                    return true;
+                };
+
+            if (modifier->m_lifecycle)
             {
-                auto* in_block_sentence_instance = WO_NEED_AST(1);
-                if (in_block_sentence_instance->node_type == AstBase::AST_SCOPE)
-                    in_block_sentence_instance = static_cast<AstScope*>(in_block_sentence_instance)->m_body;
-
-                in_block_sentence = in_block_sentence_instance;
+                if (is_repeated(attribute->m_lifecycle.has_value()))
+                    return nullopt;
+                attribute->m_lifecycle = modifier->m_lifecycle;
             }
 
-            optional<AstNamespace*> in_type_namespace = nullopt;
-            if (in_block_sentence)
+            if (modifier->m_external)
             {
-                AstNamespace* typed_namespace =
-                    new AstNamespace(type_declare->m_typename, in_block_sentence.value());
-                in_type_namespace = typed_namespace;
-
-                typed_namespace->source_location = in_block_sentence.value()->source_location;
+                if (is_repeated(attribute->m_external.has_value()))
+                    return nullopt;
+                attribute->m_external = modifier->m_external;
             }
 
-            AstList* result_list = new AstList;
-            result_list->m_list.push_back(type_declare);
-            if (in_type_namespace)
-                result_list->m_list.push_back(in_type_namespace.value());
-
-            return result_list;
-        }
-        auto pass_alias_type_as::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            optional<AstDeclareAttribue*> attrib = nullopt;
-            token new_type_name = WO_NEED_TOKEN(2);
-            optional<AstList*> template_params = nullopt;
-            AstTypeHolder* base_type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(5, AstBase::AST_TYPE_HOLDER));
-
-            wo_pstring_t type_name = new_type_name.identifier;
-
-            if (!WO_IS_EMPTY(0))
-                attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(0, AstBase::AST_DECLARE_ATTRIBUTE));
-            if (!WO_IS_EMPTY(3))
-                template_params = static_cast<AstList*>(WO_NEED_AST_TYPE(3, AstBase::AST_LIST));
-
-            optional<vector<AstTemplateParam*>> in_type_template_params =
-                _process_template_params(template_params);
-
-            return new AstAliasTypeDeclare(attrib, type_name, in_type_template_params, base_type);
-        }
-        auto pass_alias_value_as::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            optional<AstDeclareAttribue*> attrib = nullopt;
-            token new_alias_name = WO_NEED_TOKEN(2);
-            optional<AstList*> template_params = nullopt;
-            AstIdentifier* target = static_cast<AstIdentifier*>(
-                WO_NEED_AST_TYPE(5, AstBase::AST_IDENTIFIER));
-
-            wo_pstring_t alias_name = new_alias_name.identifier;
-
-            if (!WO_IS_EMPTY(0))
-                attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(0, AstBase::AST_DECLARE_ATTRIBUTE));
-            if (!WO_IS_EMPTY(3))
-                template_params = static_cast<AstList*>(WO_NEED_AST_TYPE(3, AstBase::AST_LIST));
-
-            optional<vector<AstTemplateParam*>> in_template_params =
-                _process_template_params(template_params);
-
-            return new AstAliasValueDeclare(attrib, alias_name, in_template_params, target);
-        }
-        auto pass_build_where_constraint::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            AstList* expr_list = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            vector<AstValueBase*> constraints;
-            for (auto* cons : expr_list->m_list)
+            if (modifier->m_access)
             {
-                wo_assert(cons->node_type >= AstBase::AST_VALUE_begin && cons->node_type < AstBase::AST_VALUE_end);
-                constraints.push_back(static_cast<AstValueBase*>(cons));
+                if (is_repeated(attribute->m_access.has_value()))
+                    return nullopt;
+                attribute->m_access = modifier->m_access;
             }
 
+            // Update source location
+            attribute->source_location.source_file = nullptr;
+            return attribute;
+        }
+
+        ///////////////////////////////////////////////////////////////////////
+        // Functions
+
+        AstToken* written_name(wo_pstring_t name)
+        {
+            return new AstToken(token{ lex_type::l_identifier, name });
+        }
+
+        AstToken* variadic_marker()
+        {
+            return new AstToken(token{ lex_type::l_variadic_sign, nullptr });
+        }
+
+        AstFunctionParameterDeclare* build_parameter(
+            AstPatternBase* pattern, optional<AstTypeHolder*> type)
+        {
+            return new AstFunctionParameterDeclare(pattern, type);
+        }
+
+        AstExternInformation* build_extern_information(
+            AstValueBase* symbol, optional<AstValueBase*> library)
+        {
+            return new AstExternInformation(symbol, library);
+        }
+
+        AstVariableDefines* build_function_define(
+            optional<AstDeclareAttribue*> attribute,
+            AstToken* name,
+            optional<template_params_t> template_params,
+            function_parameters parameters,
+            optional<AstTypeHolder*> return_type,
+            optional<AstWhereConstraints*> where,
+            AstBase* body)
+        {
+            return define_function(
+                attribute, name, template_params,
+                new AstValueFunction(
+                    parameters.items, parameters.is_variadic,
+                    nullopt, return_type, where, body));
+        }
+
+        AstVariableDefines* build_extern_function(
+            AstExternInformation* extern_from,
+            optional<AstDeclareAttribue*> attribute,
+            AstToken* name,
+            optional<template_params_t> template_params,
+            function_parameters parameters,
+            AstTypeHolder* return_type,
+            optional<AstWhereConstraints*> where)
+        {
+            return define_function(
+                attribute, name, template_params,
+                new AstValueFunction(
+                    parameters.items, parameters.is_variadic,
+                    nullopt, return_type, where, extern_from));
+        }
+
+        AstValueFunction* build_lambda(
+            optional<template_params_t> template_params,
+            function_parameters parameters,
+            optional<AstTypeHolder*> return_type,
+            optional<AstWhereConstraints*> where,
+            AstBase* body)
+        {
+            return new AstValueFunction(
+                parameters.items, parameters.is_variadic,
+                template_params, return_type, where, body);
+        }
+
+        AstValueFunction* build_expression_lambda(
+            optional<template_params_t> template_params,
+            function_parameters parameters,
+            AstScope* expression,
+            optional<AstVariableDefines*> where_definitions)
+        {
+            auto* body = new AstList();
+            if (where_definitions)
+                body->m_list.push_back(where_definitions.value());
+            body->m_list.push_back(expression);
+
+            auto* scope = new AstScope(body);
+
+            // Update source location
+            body->source_location = expression->source_location;
+            scope->source_location = expression->source_location;
+
+            return new AstValueFunction(
+                parameters.items, parameters.is_variadic,
+                template_params, nullopt, nullopt, scope);
+        }
+
+        AstVariableDefines* build_reversed_variable_defines(
+            vector<AstVariableDefineItem*> definitions)
+        {
+            reverse(definitions.begin(), definitions.end());
+
+            auto* defines = new AstVariableDefines(nullopt);
+            defines->m_definitions = std::move(definitions);
+            return defines;
+        }
+
+        AstWhereConstraints* build_where_constraints(vector<AstValueBase*> constraints)
+        {
             return new AstWhereConstraints(constraints);
         }
 
-        namespace
-        {
-            auto _process_function_params(lexer& lex, AstList* paraments)
-                -> tuple<bool, vector<AstFunctionParameterDeclare*>>
-            {
-                bool is_variadic_function = false;
-                vector<AstFunctionParameterDeclare*> in_params;
-                for (auto& param : paraments->m_list)
-                {
-                    if (is_variadic_function)
-                        lex.record_lang_error(lexer::msglevel_t::error, param, diagnose::parser::err_arg_define_after_variadic{});
+        ///////////////////////////////////////////////////////////////////////
+        // Variables
 
-                    if (param->node_type == AstBase::AST_FUNCTION_PARAMETER_DECLARE)
-                        in_params.push_back(static_cast<AstFunctionParameterDeclare*>(param));
-                    else
-                    {
-                        wo_assert(param->node_type == AstBase::AST_TOKEN);
-                        wo_assert(static_cast<AstToken*>(param)->m_token.type == lex_type::l_variadic_sign);
-                        is_variadic_function = true;
-                    }
-                }
-                return make_tuple(is_variadic_function, in_params);
-            }
+        AstVariableDefineItem* build_variable_define(AstPatternBase* pattern, AstValueBase* value)
+        {
+            return new AstVariableDefineItem(pattern, value);
         }
 
-        namespace
+        AstVariableDefines* build_variable_defines(
+            optional<AstDeclareAttribue*> attribute,
+            vector<AstVariableDefineItem*> definitions)
         {
-            wo_pstring_t get_operator_overload_function_name_by_token(
-                lex_type type)
-            {
-                switch (type)
-                {
-                case lex_type::l_add:
-                    return WO_PSTR(operator_ADD);
-                case lex_type::l_sub:
-                    return WO_PSTR(operator_SUB);
-                case lex_type::l_mul:
-                    return WO_PSTR(operator_MUL);
-                case lex_type::l_div:
-                    return WO_PSTR(operator_DIV);
-                case lex_type::l_mod:
-                    return WO_PSTR(operator_MOD);
-                case lex_type::l_less:
-                    return WO_PSTR(operator_LESS);
-                case lex_type::l_larg:
-                    return WO_PSTR(operator_GREAT);
-                case lex_type::l_less_or_equal:
-                    return WO_PSTR(operator_LESSEQ);
-                case lex_type::l_larg_or_equal:
-                    return WO_PSTR(operator_GREATEQ);
-                case lex_type::l_equal:
-                    return WO_PSTR(operator_EQ);
-                case lex_type::l_not_equal:
-                    return WO_PSTR(operator_NEQ);
-                case lex_type::l_land:
-                    return WO_PSTR(operator_LAND);
-                case lex_type::l_lor:
-                    return WO_PSTR(operator_LOR);
-                case lex_type::l_index_begin:
-                    return WO_PSTR(operator_INDEX);
-                case lex_type::l_as:
-                    return WO_PSTR(operator_AS);
-                default:
-                    wo_error("Unsupport operator");
-                }
-            }
+            auto* defines = new AstVariableDefines(attribute);
+            defines->m_definitions = std::move(definitions);
+            return defines;
         }
 
-        auto pass_func_def_named::build(lexer& lex, const astnode_builder::inputs_t& input)->produce
+        ///////////////////////////////////////////////////////////////////////
+        // Patterns
+
+        AstPatternBase* build_single_pattern(
+            bool is_mutable, wo_pstring_t name,
+            optional<template_params_t> template_params)
         {
-            optional<AstDeclareAttribue*> attrib = nullopt;
-            AstToken* function_name = static_cast<AstToken*>(WO_NEED_AST_TYPE(2, AstBase::AST_TOKEN));
-            optional<AstList*> template_params = nullopt;
-            AstList* paraments = static_cast<AstList*>(WO_NEED_AST_TYPE(5, AstBase::AST_LIST));
-            optional<AstTypeHolder*> marked_return_type = nullopt;
-            optional<AstWhereConstraints*> where_constraints = nullopt;
-            AstBase* body = WO_NEED_AST(9);
+            if (name == WO_PSTR(_) && !template_params)
+                return new AstPatternTakeplace();
 
-            wo_pstring_t func_name = function_name->m_token.identifier;
-
-            if (!WO_IS_EMPTY(0))
-                attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(0, AstBase::AST_DECLARE_ATTRIBUTE));
-            if (!WO_IS_EMPTY(3))
-                template_params = static_cast<AstList*>(WO_NEED_AST_TYPE(3, AstBase::AST_LIST));
-            if (!WO_IS_EMPTY(7))
-                marked_return_type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(7, AstBase::AST_TYPE_HOLDER));
-            if (!WO_IS_EMPTY(8))
-                where_constraints = static_cast<AstWhereConstraints*>(WO_NEED_AST_TYPE(8, AstBase::AST_WHERE_CONSTRAINTS));
-
-            optional<vector<AstTemplateParam*>> in_template_params =
-                _process_template_params(template_params);
-
-            auto [is_variadic_function, in_params] = _process_function_params(lex, paraments);
-
-            auto* function_define = new AstVariableDefines(attrib);
-            auto* function_value = new AstValueFunction(
-                in_params, is_variadic_function, nullopt, marked_return_type, where_constraints, body);
-            auto* function_define_pattern = new AstPatternSingle(false, func_name, in_template_params);
-            auto* function_define_item = new AstVariableDefineItem(function_define_pattern, function_value);
-
-            function_define->m_definitions.push_back(function_define_item);
-
-            // Update source location
-            function_value->source_location = function_name->source_location;
-            function_define_pattern->source_location = function_name->source_location;
-            function_define_item->source_location = function_name->source_location;
-
-            return function_define;
+            return new AstPatternSingle(is_mutable, name, template_params);
         }
-        auto pass_func_def_oper::build(lexer& lex, const astnode_builder::inputs_t& input)->produce
+
+        AstPatternTuple* build_tuple_pattern(vector<AstPatternBase*> fields)
         {
-            optional<AstDeclareAttribue*> attrib = nullopt;
-            AstToken* overloading_operator = static_cast<AstToken*>(WO_NEED_AST_TYPE(3, AstBase::AST_TOKEN));
-            optional<AstList*> template_params = nullopt;
-            AstList* paraments = static_cast<AstList*>(WO_NEED_AST_TYPE(6, AstBase::AST_LIST));
-            optional<AstTypeHolder*> marked_return_type = nullopt;
-            optional<AstWhereConstraints*> where_constraints = nullopt;
-            AstBase* body = WO_NEED_AST(10);
-
-            wo_pstring_t func_name =
-                get_operator_overload_function_name_by_token(
-                    overloading_operator->m_token.type);
-
-            if (!WO_IS_EMPTY(0))
-                attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(0, AstBase::AST_DECLARE_ATTRIBUTE));
-            if (!WO_IS_EMPTY(4))
-                template_params = static_cast<AstList*>(WO_NEED_AST_TYPE(4, AstBase::AST_LIST));
-            if (!WO_IS_EMPTY(8))
-                marked_return_type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(8, AstBase::AST_TYPE_HOLDER));
-            if (!WO_IS_EMPTY(9))
-                where_constraints = static_cast<AstWhereConstraints*>(WO_NEED_AST_TYPE(9, AstBase::AST_WHERE_CONSTRAINTS));
-
-            optional<vector<AstTemplateParam*>> in_template_params =
-                _process_template_params(template_params);
-
-            auto [is_variadic_function, in_params] = _process_function_params(lex, paraments);
-
-            auto* function_define = new AstVariableDefines(attrib);
-            auto* function_value = new AstValueFunction(
-                in_params, is_variadic_function, nullopt, marked_return_type, where_constraints, body);
-            auto* function_define_pattern = new AstPatternSingle(false, func_name, in_template_params);
-            auto* function_define_item = new AstVariableDefineItem(function_define_pattern, function_value);
-
-            function_define->m_definitions.push_back(function_define_item);
-
-            // Update source location
-            function_value->source_location = overloading_operator->source_location;
-            function_define_pattern->source_location = overloading_operator->source_location;
-            function_define_item->source_location = overloading_operator->source_location;
-
-            return function_define;
+            return new AstPatternTuple(fields);
         }
-        auto pass_func_def_extn::build(lexer& lex, const astnode_builder::inputs_t& input)->produce
+
+        AstPatternBase* build_union_pattern(wo_pstring_t tag, optional<AstPatternBase*> field)
         {
-            AstExternInformation* extern_info =
-                static_cast<AstExternInformation*>(WO_NEED_AST_TYPE(0, AstBase::AST_EXTERN_INFORMATION));
-            optional<AstDeclareAttribue*> attrib = nullopt;
-            AstToken* function_name = static_cast<AstToken*>(WO_NEED_AST_TYPE(3, AstBase::AST_TOKEN));
-            optional<AstList*> template_params = nullopt;
-            AstList* paraments = static_cast<AstList*>(WO_NEED_AST_TYPE(6, AstBase::AST_LIST));
-            AstTypeHolder* marked_return_type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(8, AstBase::AST_TYPE_HOLDER));
-            optional<AstWhereConstraints*> where_constraints = nullopt;
+            if (tag == WO_PSTR(_) && !field)
+                return new AstPatternTakeplace();
 
-            wo_pstring_t func_name = function_name->m_token.identifier;
-
-            if (!WO_IS_EMPTY(1))
-                attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(1, AstBase::AST_DECLARE_ATTRIBUTE));
-
-            if (!WO_IS_EMPTY(4))
-                template_params = static_cast<AstList*>(WO_NEED_AST_TYPE(4, AstBase::AST_LIST));
-
-            if (!WO_IS_EMPTY(9))
-                where_constraints = static_cast<AstWhereConstraints*>(WO_NEED_AST_TYPE(9, AstBase::AST_WHERE_CONSTRAINTS));
-
-            optional<vector<AstTemplateParam*>> in_template_params =
-                _process_template_params(template_params);
-
-            auto [is_variadic_function, in_params] = _process_function_params(lex, paraments);
-
-            auto* function_define = new AstVariableDefines(attrib);
-            auto* function_value = new AstValueFunction(
-                in_params, is_variadic_function, nullopt, marked_return_type, where_constraints, extern_info);
-            auto* function_define_pattern = new AstPatternSingle(false, func_name, in_template_params);
-            auto* function_define_item = new AstVariableDefineItem(function_define_pattern, function_value);
-
-            function_define->m_definitions.push_back(function_define_item);
-
-            // Update source location
-            function_value->source_location = function_name->source_location;
-            function_define_pattern->source_location = function_name->source_location;
-            function_define_item->source_location = function_name->source_location;
-
-            return function_define;
+            return new AstPatternUnion(tag, field);
         }
-        auto pass_func_def_extn_oper::build(lexer& lex, const astnode_builder::inputs_t& input)->produce
+
+        AstPatternBase* build_assign_pattern(AstValueBase* lvalue)
         {
-            AstExternInformation* extern_info =
-                static_cast<AstExternInformation*>(WO_NEED_AST_TYPE(0, AstBase::AST_EXTERN_INFORMATION));
-            optional<AstDeclareAttribue*> attrib = nullopt;
-            AstToken* overloading_operator = static_cast<AstToken*>(WO_NEED_AST_TYPE(4, AstBase::AST_TOKEN));
-            optional<AstList*> template_params = nullopt;
-            AstList* paraments = static_cast<AstList*>(WO_NEED_AST_TYPE(7, AstBase::AST_LIST));
-            AstTypeHolder* marked_return_type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(9, AstBase::AST_TYPE_HOLDER));
-            optional<AstWhereConstraints*> where_constraints = nullopt;
-
-            wo_pstring_t func_name = 
-                get_operator_overload_function_name_by_token(
-                    overloading_operator->m_token.type);
-
-            if (!WO_IS_EMPTY(1))
-                attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(1, AstBase::AST_DECLARE_ATTRIBUTE));
-
-            if (!WO_IS_EMPTY(5))
-                template_params = static_cast<AstList*>(WO_NEED_AST_TYPE(5, AstBase::AST_LIST));
-
-            if (!WO_IS_EMPTY(10))
-                where_constraints = static_cast<AstWhereConstraints*>(WO_NEED_AST_TYPE(10, AstBase::AST_WHERE_CONSTRAINTS));
-
-            optional<vector<AstTemplateParam*>> in_template_params =
-                _process_template_params(template_params);
-
-            auto [is_variadic_function, in_params] = _process_function_params(lex, paraments);
-
-            auto* function_define = new AstVariableDefines(attrib);
-            auto* function_value = new AstValueFunction(
-                in_params, is_variadic_function, nullopt, marked_return_type, where_constraints, extern_info);
-            auto* function_define_pattern = new AstPatternSingle(false, func_name, in_template_params);
-            auto* function_define_item = new AstVariableDefineItem(function_define_pattern, function_value);
-
-            function_define->m_definitions.push_back(function_define_item);
-
-            // Update source location
-            function_value->source_location = overloading_operator->source_location;
-            function_define_pattern->source_location = overloading_operator->source_location;
-            function_define_item->source_location = overloading_operator->source_location;
-
-            return function_define;
-        }
-        auto pass_break::build(lexer&, const astnode_builder::inputs_t&)-> produce
-        {
-            return new AstBreak(nullopt);
-        }
-        auto pass_break_label::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            token label = WO_NEED_TOKEN(1);
-            return new AstBreak(label.identifier);
-        }
-        auto pass_continue::build(lexer&, const astnode_builder::inputs_t&)-> produce
-        {
-            return new AstContinue(nullopt);
-        }
-        auto pass_continue_label::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            token label = WO_NEED_TOKEN(1);
-            return new AstContinue(label.identifier);
-        }
-        auto pass_return::build(lexer&, const astnode_builder::inputs_t&)-> produce
-        {
-            return new AstReturn(nullopt);
-        }
-        auto pass_return_value::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            return new AstReturn(WO_NEED_AST_VALUE(1));
-        }
-        auto pass_return_lambda::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            return new AstReturn(WO_NEED_AST_VALUE(0));
-        }
-        auto pass_func_lambda_ml::build(lexer& lex, const astnode_builder::inputs_t& input)-> produce
-        {
-            optional<AstList*> template_params = nullopt;
-            AstList* paraments = static_cast<AstList*>(WO_NEED_AST_TYPE(4, AstBase::AST_LIST));
-            optional<AstTypeHolder*> marked_return_type = nullopt;
-            optional<AstWhereConstraints*> where_constraints = nullopt;
-            AstBase* body = WO_NEED_AST(8);
-
-            if (!WO_IS_EMPTY(2))
-                template_params = static_cast<AstList*>(WO_NEED_AST_TYPE(2, AstBase::AST_LIST));
-
-            if (!WO_IS_EMPTY(6))
-                marked_return_type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(6, AstBase::AST_TYPE_HOLDER));
-
-            if (!WO_IS_EMPTY(7))
-                where_constraints = static_cast<AstWhereConstraints*>(WO_NEED_AST_TYPE(7, AstBase::AST_WHERE_CONSTRAINTS));
-
-            optional<vector<AstTemplateParam*>> in_template_params =
-                _process_template_params(template_params);
-
-            auto [is_variadic_function, in_params] = _process_function_params(lex, paraments);
-
-            return new AstValueFunction(
-                in_params,
-                is_variadic_function,
-                in_template_params,
-                marked_return_type,
-                where_constraints,
-                body);
-        }
-        auto pass_func_lambda::build(lexer& lex, const astnode_builder::inputs_t& input)-> produce
-        {
-            optional<AstList*> template_params = nullopt;
-            AstList* paraments = static_cast<AstList*>(WO_NEED_AST_TYPE(2, AstBase::AST_LIST));
-            AstBase* body_0 = WO_NEED_AST(4);
-            optional<AstVariableDefines*> body_1 = nullopt;
-
-            if (!WO_IS_EMPTY(1))
-                template_params = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            if (!WO_IS_EMPTY(5))
-                body_1 = static_cast<AstVariableDefines*>(WO_NEED_AST_TYPE(5, AstBase::AST_VARIABLE_DEFINES));
-
-            optional<vector<AstTemplateParam*>> in_template_params =
-                _process_template_params(template_params);
-
-            auto [is_variadic_function, in_params] = _process_function_params(lex, paraments);
-
-            auto* function_body = new AstList();
-
-            if (body_1)
-                // Append body_1 before body_0.
-                function_body->m_list.push_back(body_1.value());
-            function_body->m_list.push_back(body_0);
-
-            auto* function_scope = new AstScope(function_body);
-
-            // Update source location
-            function_body->source_location = body_0->source_location;
-            function_scope->source_location = body_0->source_location;
-
-            return new AstValueFunction(
-                in_params,
-                is_variadic_function,
-                in_template_params,
-                nullopt,
-                nullopt,
-                function_scope);
-        }
-        auto pass_if::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            auto* condition = WO_NEED_AST_VALUE(2);
-            auto* body = WO_NEED_AST(4);
-            optional<AstBase*> else_body = nullopt;
-
-            if (!WO_IS_EMPTY(5))
-                else_body = WO_NEED_AST(5);
-
-            return new AstIf(condition, body, else_body);
-        }
-        auto pass_while::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            auto* condition = WO_NEED_AST_VALUE(2);
-            auto* body = WO_NEED_AST(4);
-
-            return new AstWhile(condition, body);
-        }
-        auto pass_for_defined::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            optional<AstVariableDefines*> init = nullopt;
-            optional<AstValueBase*> condition = nullopt;
-            optional<AstValueBase*> step = nullopt;
-            auto* body = WO_NEED_AST(7);
-
-            if (!WO_IS_EMPTY(2))
-                init = static_cast<AstVariableDefines*>(WO_NEED_AST_TYPE(2, AstBase::AST_VARIABLE_DEFINES));
-            if (!WO_IS_EMPTY(3))
-                condition = WO_NEED_AST_VALUE(3);
-            if (!WO_IS_EMPTY(5))
-                step = WO_NEED_AST_VALUE(5);
-
-            return new AstFor(init, condition, step, body);
-        }
-        auto pass_for_expr::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            optional<AstBase*> init = nullopt;
-            optional<AstValueBase*> condition = nullopt;
-            optional<AstValueBase*> step = nullopt;
-            auto* body = WO_NEED_AST(8);
-
-            if (!WO_IS_EMPTY(2))
-                init = WO_NEED_AST_VALUE(2);
-            if (!WO_IS_EMPTY(4))
-                condition = WO_NEED_AST_VALUE(4);
-            if (!WO_IS_EMPTY(6))
-                step = WO_NEED_AST_VALUE(6);
-
-            return new AstFor(init, condition, step, body);
-        }
-        auto pass_foreach::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            AstPatternBase* pattern = static_cast<AstPatternBase*>(WO_NEED_AST_PATTERN(4));
-            AstValueBase* iterating_value = WO_NEED_AST_VALUE(6);
-            AstBase* body = WO_NEED_AST(8);
-            return new AstForeach(pattern, iterating_value, body);
-        }
-        auto pass_mark_mut::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            return new AstValueMarkAsMutable(WO_NEED_AST_VALUE(1));
-        }
-        auto pass_mark_immut::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            return new AstValueMarkAsImmutable(WO_NEED_AST_VALUE(1));
-        }
-        auto pass_typeof::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            AstValueBase* const value = WO_NEED_AST_VALUE(2);
-            return new AstTypeHolder(value);
-        }
-        auto pass_underlying::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            AstTypeHolder* const type = 
-                static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(1, AstBase::AST_TYPE_HOLDER));
-
-            return new AstTypeHolder(type);
-        }
-        auto pass_build_identifier_typeof::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            AstList* const scope_identifier = static_cast<AstList*>(WO_NEED_AST_TYPE(0, AstBase::AST_LIST));
-            optional<AstList*> template_arguments = nullopt;
-
-            wo_assert(scope_identifier->m_list.size() >= 2);
-
-            if (!WO_IS_EMPTY(1))
-                template_arguments = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            optional<vector<AstTemplateArgument*>> template_args = nullopt;
-            if (template_arguments)
-            {
-                vector<AstTemplateArgument*> args;
-                for (auto& arg : template_arguments.value()->m_list)
-                {
-                    wo_assert(arg->node_type == AstBase::AST_TEMPLATE_ARGUMENT);
-                    args.push_back(static_cast<AstTemplateArgument*>(arg));
-                }
-                template_args = std::move(args);
-            }
-
-            vector<wo_pstring_t> scope_identifiers_and_name;
-            auto token_iter = scope_identifier->m_list.begin();
-            auto token_end = scope_identifier->m_list.end();
-
-            wo_assert((*token_iter)->node_type == AstBase::AST_TYPE_HOLDER);
-            AstTypeHolder* typeof_holder = static_cast<AstTypeHolder*>(*token_iter);
-
-            ++token_iter;
-            for (; token_iter != token_end; ++token_iter)
-            {
-                auto* asttoken = *token_iter;
-                wo_assert(asttoken->node_type == AstBase::AST_TOKEN);
-                scope_identifiers_and_name.push_back(
-                    static_cast<AstToken*>(asttoken)->m_token.identifier);
-            }
-
-            wo_pstring_t identifier_name = scope_identifiers_and_name.back();
-            scope_identifiers_and_name.pop_back();
-
-            return new AstIdentifier(identifier_name, template_args, scope_identifiers_and_name, typeof_holder);
-        }
-        auto pass_build_identifier_normal::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstList* scope_identifier = static_cast<AstList*>(WO_NEED_AST_TYPE(0, AstBase::AST_LIST));
-            optional<AstList*> template_arguments = nullopt;
-
-            wo_assert(scope_identifier->m_list.size() >= 1);
-
-            if (!WO_IS_EMPTY(1))
-                template_arguments = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            optional<vector<AstTemplateArgument*>> template_args = nullopt;
-            if (template_arguments)
-            {
-                vector<AstTemplateArgument*> args;
-                args.reserve(template_arguments.value()->m_list.size());
-                for (auto& arg : template_arguments.value()->m_list)
-                {
-                    wo_assert(arg->node_type == AstBase::AST_TEMPLATE_ARGUMENT);
-                    args.push_back(static_cast<AstTemplateArgument*>(arg));
-                }
-                template_args = std::move(args);
-            }
-
-            vector<wo_pstring_t> scope_identifiers_and_name;
-            wo_pstring_t identifier_name = nullptr;
-
-            wo_assert(!scope_identifier->m_list.empty());
-            scope_identifiers_and_name.reserve(scope_identifier->m_list.size() - 1);
-            for (auto* asttoken : scope_identifier->m_list)
-            {
-                wo_assert(asttoken->node_type == AstBase::AST_TOKEN);
-                if (identifier_name != nullptr)
-                    scope_identifiers_and_name.push_back(identifier_name);
-
-                identifier_name =
-                    static_cast<AstToken*>(asttoken)->m_token.identifier;
-            }
-            return new AstIdentifier(
-                identifier_name, template_args, scope_identifiers_and_name, false);
-        }
-        auto pass_build_identifier_global::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstList* scope_identifier = static_cast<AstList*>(WO_NEED_AST_TYPE(0, AstBase::AST_LIST));
-            optional<AstList*> template_arguments = nullopt;
-
-            wo_assert(scope_identifier->m_list.size() >= 1);
-
-            if (!WO_IS_EMPTY(1))
-                template_arguments = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            optional<vector<AstTemplateArgument*>> template_args = nullopt;
-            if (template_arguments)
-            {
-                vector<AstTemplateArgument*> args;
-                for (auto& arg : template_arguments.value()->m_list)
-                {
-                    wo_assert(arg->node_type == AstBase::AST_TEMPLATE_ARGUMENT);
-                    args.push_back(static_cast<AstTemplateArgument*>(arg));
-                }
-                template_args = std::move(args);
-            }
-
-            vector<wo_pstring_t> scope_identifiers_and_name;
-            for (auto* asttoken : scope_identifier->m_list)
-            {
-                wo_assert(asttoken->node_type == AstBase::AST_TOKEN);
-                scope_identifiers_and_name.push_back(
-                    static_cast<AstToken*>(asttoken)->m_token.identifier);
-            }
-            wo_pstring_t identifier_name = scope_identifiers_and_name.back();
-            scope_identifiers_and_name.pop_back();
-
-            return new AstIdentifier(identifier_name, template_args, scope_identifiers_and_name, true);
-        }
-        auto pass_type_nil::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            AstToken* nil_token = static_cast<AstToken*>(WO_NEED_AST_TYPE(0, AstBase::AST_TOKEN));
-            wo_assert(nil_token->m_token.type == lex_type::l_nil);
-
-            AstIdentifier* nil_type_identifier = new AstIdentifier(WO_PSTR(nil), nullopt, {}, true);
-
-            // Update source location
-            nil_type_identifier->source_location = nil_token->source_location;
-
-            return new AstTypeHolder(nil_type_identifier);
-        }
-        auto pass_type_func::build(lexer& lex, const astnode_builder::inputs_t& input)-> produce
-        {
-            AstList* parament_types = static_cast<AstList*>(WO_NEED_AST_TYPE(0, AstBase::AST_LIST));
-            AstTypeHolder* return_type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(2, AstBase::AST_TYPE_HOLDER));
-
-            bool is_variadic_function = false;
-            vector<AstTypeHolder*> paraments;
-            for (auto& param : parament_types->m_list)
-            {
-                if (is_variadic_function)
-                    return token{ lex.record_lang_error(
-                        lexer::msglevel_t::error, param, diagnose::parser::err_arg_define_after_variadic{}) };
-
-                if (param->node_type == AstBase::AST_TYPE_HOLDER)
-                    paraments.push_back(static_cast<AstTypeHolder*>(param));
-                else
-                {
-                    wo_assert(param->node_type == AstBase::AST_TOKEN);
-                    wo_assert(static_cast<AstToken*>(param)->m_token.type == lex_type::l_variadic_sign);
-                    is_variadic_function = true;
-                }
-            }
-
-            return new AstTypeHolder(AstTypeHolder::FunctionType{
-                is_variadic_function, paraments, return_type });
-        }
-        auto pass_type_struct_field::build(lexer&, const astnode_builder::inputs_t& input)-> produce
-        {
-            optional<AstDeclareAttribue::accessc_attrib> attrib = nullopt;
-            token field_name = WO_NEED_TOKEN(1);
-            AstTypeHolder* field_type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(2, AstBase::AST_TYPE_HOLDER));
-
-            if (!WO_IS_EMPTY(0))
-            {
-                AstToken* describe =
-                    static_cast<AstToken*>(WO_NEED_AST_TYPE(0, AstBase::AST_TOKEN));
-
-                switch (describe->m_token.type)
-                {
-                case lex_type::l_pub:
-                    attrib = AstDeclareAttribue::accessc_attrib::PUBLIC; break;
-                case lex_type::l_local:
-                    attrib = AstDeclareAttribue::accessc_attrib::LOCAL; break;
-                case lex_type::l_internal:
-                    attrib = AstDeclareAttribue::accessc_attrib::INTERNAL; break;
-                default:
-                    wo_error("Unknown attribute.");
-                }
-            }
-
-            return new AstStructFieldDefine(
-                attrib, field_name.identifier, field_type);
-        }
-        auto pass_type_struct::build(lexer& lex, const astnode_builder::inputs_t& input)-> produce
-        {
-            AstList* members = static_cast<AstList*>(WO_NEED_AST_TYPE(2, AstBase::AST_LIST));
-
-            vector<AstStructFieldDefine*> fields;
-            unordered_set<wo_pstring_t> exist_field_name;
-            for (auto& field : members->m_list)
-            {
-                wo_assert(field->node_type == AstBase::AST_STRUCT_FIELD_DEFINE);
-                AstStructFieldDefine* field_define = static_cast<AstStructFieldDefine*>(field);
-
-                fields.push_back(field_define);
-
-                if (exist_field_name.insert(field_define->m_name).second == false)
-                    return token{ lex.record_lang_error(lexer::msglevel_t::error, field,
-                        diagnose::lang1::err_repeated_field_named{field_define->m_name->c_str()}) };
-            }
-
-            return new AstTypeHolder(AstTypeHolder::StructureType{ fields });
-        }
-        auto pass_type_tuple::build(lexer& lex, const astnode_builder::inputs_t& input)-> produce
-        {
-            AstList* tuple_types = static_cast<AstList*>(WO_NEED_AST_TYPE(0, AstBase::AST_LIST));
-
-            vector<AstTypeHolder*> fields;
-            for (auto& field : tuple_types->m_list)
-            {
-                if (field->node_type != AstBase::AST_TYPE_HOLDER)
-                    return token{ lex.record_lang_error(lexer::msglevel_t::error, field, diagnose::parser::err_failed_to_create_tuple_with_vaarg{}) };
-
-                fields.push_back(static_cast<AstTypeHolder*>(field));
-            }
-
-            return new AstTypeHolder(AstTypeHolder::TupleType{ fields });
-        }
-        auto pass_attribute::build(lexer& lex, const astnode_builder::inputs_t& input)->produce
-        {
-            AstToken* attrib_token = static_cast<AstToken*>(WO_NEED_AST_TYPE(0, AstBase::AST_TOKEN));
-
-            auto* attrib = new AstDeclareAttribue();
-            if (!attrib->modify_attrib(lex, attrib_token))
-                return token{ lex_type::l_error };
-
-            return attrib;
-        }
-        auto pass_attribute_append::build(lexer& lex, const astnode_builder::inputs_t& input)->produce
-        {
-            AstDeclareAttribue* attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(0, AstBase::AST_DECLARE_ATTRIBUTE));
-            AstToken* attrib_token = static_cast<AstToken*>(WO_NEED_AST_TYPE(1, AstBase::AST_TOKEN));
-
-            if (!attrib->modify_attrib(lex, attrib_token))
-                return token{ lex_type::l_error };
-
-            // Update source location
-            attrib->source_location.source_file = nullptr;
-            return attrib;
-        }
-        auto pass_pattern_for_assign::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* been_assigned_lvalue = WO_NEED_AST_VALUE(0);
-
-            switch (been_assigned_lvalue->node_type)
+            switch (lvalue->node_type)
             {
             case AstBase::AST_VALUE_VARIABLE:
-                return new AstPatternVariable(static_cast<AstValueVariable*>(been_assigned_lvalue));
+                return new AstPatternVariable(static_cast<AstValueVariable*>(lvalue));
             case AstBase::AST_VALUE_INDEX:
-                return new AstPatternIndex(static_cast<AstValueIndex*>(been_assigned_lvalue));
+                return new AstPatternIndex(static_cast<AstValueIndex*>(lvalue));
             default:
-                wo_error("Unknown pattern for assign.");
-                return token{ lex_type::l_error };
+                // LEFT is a variable or an index.
+                wo_unreachable("Unknown pattern for assign.");
+                return nullptr;
             }
         }
-        auto pass_reverse_vardef::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        ///////////////////////////////////////////////////////////////////////
+        // Names and templates
+
+        AstIdentifier* build_scoped_identifier(
+            vector<wo_pstring_t> path, bool from_global,
+            optional<template_arguments_t> template_arguments)
         {
-            AstList* vardefs = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-            reverse(vardefs->m_list.begin(), vardefs->m_list.end());
-
-            AstVariableDefines* vardefines = new AstVariableDefines(nullopt);
-            for (auto* defitem : vardefs->m_list)
-            {
-                AstVariableDefineItem* item = static_cast<AstVariableDefineItem*>(defitem);
-                vardefines->m_definitions.push_back(item);
-            }
-
-            return vardefines;
+            auto* name = split_path(path);
+            return new AstIdentifier(name, template_arguments, path, from_global);
         }
-        auto pass_type_mutable::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        AstIdentifier* build_type_scoped_identifier(
+            type_scoped_path path,
+            optional<template_arguments_t> template_arguments)
         {
-            AstTypeHolder* type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(1, AstBase::AST_TYPE_HOLDER));
+            auto* name = split_path(path.names);
+            return new AstIdentifier(name, template_arguments, path.names, path.from_type);
+        }
+
+        AstIdentifier* build_nil_identifier()
+        {
+            return new AstIdentifier(WO_PSTR(nil), nullopt, {}, true);
+        }
+
+        AstTemplateArgument* build_type_template_argument(AstTypeHolder* type)
+        {
+            return new AstTemplateArgument(type);
+        }
+
+        AstTemplateArgument* build_value_template_argument(AstValueBase* value)
+        {
+            return new AstTemplateArgument(value);
+        }
+
+        AstTemplateParam* build_template_param(wo_pstring_t name, optional<AstTypeHolder*> marked_type)
+        {
+            return new AstTemplateParam(name, marked_type);
+        }
+
+        ///////////////////////////////////////////////////////////////////////
+        // Types
+
+        AstTypeHolder* build_type_from_name(AstIdentifier* name)
+        {
+            return new AstTypeHolder(name);
+        }
+
+        AstTypeHolder* build_typeof_type(AstValueBase* expression)
+        {
+            return new AstTypeHolder(expression);
+        }
+
+        AstTypeHolder* build_underlying_type(AstTypeHolder* type)
+        {
+            return new AstTypeHolder(type);
+        }
+
+        AstTypeHolder* mark_mutable_type(AstTypeHolder* type)
+        {
             type->m_mutable_mark = AstTypeHolder::mutable_mark::MARK_AS_MUTABLE;
 
             // Update source location
             type->source_location.source_file = nullptr;
-
             return type;
         }
-        auto pass_type_immutable::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        AstTypeHolder* mark_immutable_type(AstTypeHolder* type)
         {
-            AstTypeHolder* type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(1, AstBase::AST_TYPE_HOLDER));
             type->m_mutable_mark = AstTypeHolder::mutable_mark::MARK_AS_IMMUTABLE;
 
             // Update source location
             type->source_location.source_file = nullptr;
-
             return type;
         }
-        auto pass_func_argument::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        AstStructFieldDefine* build_struct_field(
+            optional<accessc_attrib> access, wo_pstring_t name, AstTypeHolder* type)
         {
-            AstPatternBase* pattern = static_cast<AstPatternBase*>(WO_NEED_AST_PATTERN(0));
-            optional<AstTypeHolder*> type = nullopt;
-
-            if (!WO_IS_EMPTY(1))
-                type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(1, AstBase::AST_TYPE_HOLDER));
-
-            return new AstFunctionParameterDeclare(pattern, type);
+            return new AstStructFieldDefine(access, name, type);
         }
-        auto pass_do_void_cast::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* value = WO_NEED_AST_VALUE(1);
-            return new AstValueDoAsVoid(value);
-        }
-        auto pass_assign_operation::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstPatternBase* lpattern = WO_NEED_AST_PATTERN(0);
-            token operation = WO_NEED_TOKEN(1);
-            AstValueBase* rvalue = WO_NEED_AST_VALUE(2);
 
-            switch (operation.type)
+        optional<AstBase*> build_function_type(
+            lexer& lex, AstList* parameter_types, AstTypeHolder* return_type)
+        {
+            AstTypeHolder::FunctionType type{};
+            type.m_return_type = return_type;
+
+            for (auto* node : parameter_types->m_list)
             {
-            case lex_type::l_assign:
-                return new AstValueAssign(false, AstValueAssign::ASSIGN, lpattern, rvalue);
-            case lex_type::l_add_assign:
-                return new AstValueAssign(false, AstValueAssign::ADD_ASSIGN, lpattern, rvalue);
-            case lex_type::l_sub_assign:
-                return new AstValueAssign(false, AstValueAssign::SUBSTRACT_ASSIGN, lpattern, rvalue);
-            case lex_type::l_mul_assign:
-                return new AstValueAssign(false, AstValueAssign::MULTIPLY_ASSIGN, lpattern, rvalue);
-            case lex_type::l_div_assign:
-                return new AstValueAssign(false, AstValueAssign::DIVIDE_ASSIGN, lpattern, rvalue);
-            case lex_type::l_mod_assign:
-                return new AstValueAssign(false, AstValueAssign::MODULO_ASSIGN, lpattern, rvalue);
-            case lex_type::l_value_assign:
-                return new AstValueAssign(true, AstValueAssign::ASSIGN, lpattern, rvalue);
-            case lex_type::l_value_add_assign:
-                return new AstValueAssign(true, AstValueAssign::ADD_ASSIGN, lpattern, rvalue);
-            case lex_type::l_value_sub_assign:
-                return new AstValueAssign(true, AstValueAssign::SUBSTRACT_ASSIGN, lpattern, rvalue);
-            case lex_type::l_value_mul_assign:
-                return new AstValueAssign(true, AstValueAssign::MULTIPLY_ASSIGN, lpattern, rvalue);
-            case lex_type::l_value_div_assign:
-                return new AstValueAssign(true, AstValueAssign::DIVIDE_ASSIGN, lpattern, rvalue);
-            case lex_type::l_value_mod_assign:
-                return new AstValueAssign(true, AstValueAssign::MODULO_ASSIGN, lpattern, rvalue);
-            default:
-                wo_error("Unknown assign operation.");
-                return token{ lex_type::l_error };
-            }
-        }
-        auto pass_binary_operation::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* lvalue = WO_NEED_AST_VALUE(0);
-            token operation = WO_NEED_TOKEN(1);
-            AstValueBase* rvalue = WO_NEED_AST_VALUE(2);
+                if (type.m_is_variadic)
+                {
+                    (void)lex.record_lang_error(
+                        lexer::msglevel_t::error, node,
+                        diagnose::parser::err_arg_define_after_variadic{});
+                    return nullopt;
+                }
 
-            switch (operation.type)
-            {
-            case lex_type::l_add:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::ADD, lvalue, rvalue, true);
-            case lex_type::l_sub:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::SUBSTRACT, lvalue, rvalue, true);
-            case lex_type::l_mul:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::MULTIPLY, lvalue, rvalue, true);
-            case lex_type::l_div:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::DIVIDE, lvalue, rvalue, true);
-            case lex_type::l_mod:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::MODULO, lvalue, rvalue, true);
-            case lex_type::l_land:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::LOGICAL_AND, lvalue, rvalue, true);
-            case lex_type::l_lor:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::LOGICAL_OR, lvalue, rvalue, true);
-            case lex_type::l_equal:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::EQUAL, lvalue, rvalue, true);
-            case lex_type::l_not_equal:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::NOT_EQUAL, lvalue, rvalue, true);
-            case lex_type::l_less:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::LESS, lvalue, rvalue, true);
-            case lex_type::l_less_or_equal:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::LESS_EQUAL, lvalue, rvalue, true);
-            case lex_type::l_larg:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::GREATER, lvalue, rvalue, true);
-            case lex_type::l_larg_or_equal:
-                return new AstValueBinaryOperator(AstValueBinaryOperator::GREATER_EQUAL, lvalue, rvalue, true);
-            default:
-                wo_error("Unknown binary operation.");
-                return token{ lex_type::l_error };
-            }
-        }
-        auto pass_literal::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            token literal = WO_NEED_TOKEN(0);
-            AstValueLiteral* literal_instance = new AstValueLiteral();
-
-            switch (literal.type)
-            {
-            case lex_type::l_literal_integer:
-                literal_instance->decide_final_constant_value(
-                    (woort_Int)lexer::read_from_literal(literal.identifier->c_str()));
-                break;
-            case lex_type::l_literal_handle:
-                literal_instance->decide_final_constant_value(
-                    (woort_Handle)lexer::read_from_unsigned_literal(literal.identifier->c_str()));
-                break;
-            case lex_type::l_literal_real:
-                literal_instance->decide_final_constant_value((woort_Real)stod(*literal.identifier));
-                break;
-            case lex_type::l_literal_string:
-            case lex_type::l_literal_raw_string:
-                literal_instance->decide_final_constant_value(literal.identifier);
-                break;
-            case lex_type::l_nil:
-                literal_instance->decide_final_constant_value(ConstantValue());
-                break;
-            case lex_type::l_true:
-                literal_instance->decide_final_constant_value(true);
-                break;
-            case lex_type::l_false:
-                literal_instance->decide_final_constant_value(false);
-                break;
-            default:
-                wo_error("Unknown literal type.");
-                break;
+                if (is_variadic_marker(node))
+                    type.m_is_variadic = true;
+                else
+                    type.m_parameters.push_back(is_a<AstTypeHolder>(node));
             }
 
-            return literal_instance;
+            return new AstTypeHolder(type);
         }
-        auto pass_literal_char::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        optional<AstBase*> build_tuple_type(lexer& lex, AstList* fields)
         {
-            AstToken* literal = static_cast<AstToken*>(WO_NEED_AST_TYPE(0, AstBase::AST_TOKEN));
+            vector<AstTypeHolder*> types;
+            for (auto* field : fields->m_list)
+            {
+                if (field->node_type != AstBase::AST_TYPE_HOLDER)
+                {
+                    (void)lex.record_lang_error(
+                        lexer::msglevel_t::error, field,
+                        diagnose::parser::err_failed_to_create_tuple_with_vaarg{});
+                    return nullopt;
+                }
 
-            wo_assert(literal->m_token.type == lex_type::l_literal_char);
+                types.push_back(static_cast<AstTypeHolder*>(field));
+            }
 
-            AstValueLiteral* literal_instance = new AstValueLiteral();
+            return new AstTypeHolder(AstTypeHolder::TupleType{ types });
+        }
 
+        optional<AstBase*> build_struct_type(lexer& lex, vector<AstStructFieldDefine*> fields)
+        {
+            unordered_set<wo_pstring_t> exist_field_name;
+            for (auto* field : fields)
+            {
+                if (!exist_field_name.insert(field->m_name).second)
+                {
+                    (void)lex.record_lang_error(
+                        lexer::msglevel_t::error, field,
+                        diagnose::lang1::err_repeated_field_named{ field->m_name->c_str() });
+                    return nullopt;
+                }
+            }
+
+            return new AstTypeHolder(AstTypeHolder::StructureType{ fields });
+        }
+
+        ///////////////////////////////////////////////////////////////////////
+        // Values
+
+        AstValueLiteral* build_integer_literal(wo_pstring_t text)
+        {
+            auto* literal = new AstValueLiteral();
+            literal->decide_final_constant_value(
+                static_cast<woort_Int>(lexer::read_from_literal(text->c_str())));
+            return literal;
+        }
+
+        AstValueLiteral* build_handle_literal(wo_pstring_t text)
+        {
+            auto* literal = new AstValueLiteral();
+            literal->decide_final_constant_value(
+                static_cast<woort_Handle>(lexer::read_from_unsigned_literal(text->c_str())));
+            return literal;
+        }
+
+        AstValueLiteral* build_real_literal(wo_pstring_t text)
+        {
+            auto* literal = new AstValueLiteral();
+            literal->decide_final_constant_value(static_cast<woort_Real>(stod(*text)));
+            return literal;
+        }
+
+        AstValueLiteral* build_string_literal(wo_pstring_t text)
+        {
+            auto* literal = new AstValueLiteral();
+            literal->decide_final_constant_value(text);
+            return literal;
+        }
+
+        AstValueLiteral* build_nil_literal()
+        {
+            auto* literal = new AstValueLiteral();
+            literal->decide_final_constant_value(ConstantValue());
+            return literal;
+        }
+
+        AstValueLiteral* build_bool_literal(bool value)
+        {
+            auto* literal = new AstValueLiteral();
+            literal->decide_final_constant_value(value);
+            return literal;
+        }
+
+        AstValueTypeCast* build_char_literal(wo_pstring_t text)
+        {
             char32_t char_literal;
-            (void)woort_u8combineu32(
-                literal->m_token.identifier->data(), 
-                literal->m_token.identifier->size(), 
-                &char_literal);
+            (void)woort_u8combineu32(text->data(), text->size(), &char_literal);
 
-            literal_instance->decide_final_constant_value(
-                static_cast<int64_t>(char_literal));
+            auto* literal = new AstValueLiteral();
+            literal->decide_final_constant_value(static_cast<int64_t>(char_literal));
 
-            AstIdentifier* char_identifier = new AstIdentifier(WO_PSTR(char), nullopt, {}, true);
-            AstTypeHolder* char_type = new AstTypeHolder(char_identifier);
-
-            AstValueTypeCast* cast = new AstValueTypeCast(char_type, literal_instance, false);
-
-            // Update source location
-            literal_instance->source_location = literal_instance->source_location;
-            char_identifier->source_location = literal_instance->source_location;
-            char_type->source_location = literal_instance->source_location;
-
-            return cast;
+            auto* char_type = new AstTypeHolder(
+                new AstIdentifier(WO_PSTR(char), nullopt, {}, true));
+            return new AstValueTypeCast(char_type, literal, false);
         }
-        auto pass_typeid::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        AstValueVariadicArgumentsPack* build_variadic_pack()
         {
-            AstTypeHolder* type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(2, AstBase::AST_TYPE_HOLDER));
+            return new AstValueVariadicArgumentsPack();
+        }
+
+        AstValueVariable* build_variable(AstIdentifier* name)
+        {
+            return new AstValueVariable(name);
+        }
+
+        AstValueTypeid* build_typeid_type(AstTypeHolder* type)
+        {
             return new AstValueTypeid(type);
         }
-        auto pass_typeid_with_expr::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        AstValueTypeid* build_typeid_expression(AstValueBase* expression)
         {
-            AstValueBase* value = WO_NEED_AST_VALUE(2);
-            AstTypeHolder* type_holder = new AstTypeHolder(value);
+            auto* type = new AstTypeHolder(expression);
 
-            type_holder->source_location = value->source_location;
+            // Update source location
+            type->source_location = expression->source_location;
 
-            return new AstValueTypeid(type_holder);
+            return new AstValueTypeid(type);
         }
-        auto pass_unary_operation::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            token operation = WO_NEED_TOKEN(0);
-            AstValueBase* value = WO_NEED_AST_VALUE(1);
 
-            switch (operation.type)
-            {
-            case lex_type::l_sub:
-                return new AstValueUnaryOperator(AstValueUnaryOperator::NEGATIVE, value);
-            case lex_type::l_lnot:
-                return new AstValueUnaryOperator(AstValueUnaryOperator::LOGICAL_NOT, value);
-            default:
-                wo_error("Unknown unary operation.");
-                return token{ lex_type::l_error };
-            }
-        }
-        auto pass_variable::build(lexer&, const astnode_builder::inputs_t& input)->produce
+        AstValueMarkAsMutable* build_mark_mutable(AstValueBase* value)
         {
-            AstIdentifier* identifier = static_cast<AstIdentifier*>(WO_NEED_AST_TYPE(0, AstBase::AST_IDENTIFIER));
-            return new AstValueVariable(identifier);
+            return new AstValueMarkAsMutable(value);
         }
-        auto pass_cast_type::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* value = WO_NEED_AST_VALUE(0);
-            AstTypeHolder* type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(1, AstBase::AST_TYPE_HOLDER));
 
+        AstValueMarkAsImmutable* build_mark_immutable(AstValueBase* value)
+        {
+            return new AstValueMarkAsImmutable(value);
+        }
+
+        AstValueDoAsVoid* build_do_as_void(AstValueBase* value)
+        {
+            return new AstValueDoAsVoid(value);
+        }
+
+        AstValueTribleOperator* build_conditional(
+            AstValueBase* condition, AstValueBase* true_value, AstValueBase* false_value)
+        {
+            return new AstValueTribleOperator(condition, true_value, false_value);
+        }
+
+        AstValueAssign* build_assign(
+            AstValueAssign::assign_type type, bool valued,
+            AstPatternBase* place, AstValueBase* right)
+        {
+            return new AstValueAssign(valued, type, place, right);
+        }
+
+        AstValueBinaryOperator* build_binary_operator(
+            AstValueBinaryOperator::operator_type type, AstValueBase* left, AstValueBase* right)
+        {
+            return new AstValueBinaryOperator(type, left, right, true);
+        }
+
+        AstValueUnaryOperator* build_unary_operator(
+            AstValueUnaryOperator::operator_type type, AstValueBase* operand)
+        {
+            return new AstValueUnaryOperator(type, operand);
+        }
+
+        AstValueTypeCast* build_type_cast(AstValueBase* value, AstTypeHolder* type)
+        {
             return new AstValueTypeCast(type, value, true);
         }
-        auto pass_format_finish::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        AstValueTypeCheckIs* build_type_check_is(AstValueBase* value, AstTypeHolder* type)
         {
-            AstToken* format_string_begin = static_cast<AstToken*>(WO_NEED_AST_TYPE(0, AstBase::AST_TOKEN));
-            AstValueBase* middle_value = WO_NEED_AST_VALUE(1);
-            AstToken* format_string_end = static_cast<AstToken*>(WO_NEED_AST_TYPE(2, AstBase::AST_TOKEN));
-
-            wo_assert(format_string_begin->m_token.type == lex_type::l_format_string_begin);
-            wo_assert(format_string_end->m_token.type == lex_type::l_format_string_end);
-
-            AstValueLiteral* format_string_begin_literal = new AstValueLiteral();
-            format_string_begin_literal->decide_final_constant_value(format_string_begin->m_token.identifier);
-            AstValueLiteral* format_string_end_literal = new AstValueLiteral();
-            format_string_end_literal->decide_final_constant_value(format_string_end->m_token.identifier);
-
-            AstValueBinaryOperator* first_middle_add =
-                new AstValueBinaryOperator(AstValueBinaryOperator::ADD, format_string_begin_literal, middle_value, false);
-            AstValueBinaryOperator* first_middle_end_add =
-                new AstValueBinaryOperator(AstValueBinaryOperator::ADD, first_middle_add, format_string_end_literal, false);
-
-            // Update source location
-            format_string_begin_literal->source_location = format_string_begin->source_location;
-            format_string_end_literal->source_location = format_string_end->source_location;
-            first_middle_add->source_location = format_string_begin->source_location;
-
-            return first_middle_end_add;
-        }
-        auto pass_format_cast_string::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* value = WO_NEED_AST_VALUE(0);
-
-            AstIdentifier* string_identifier = new AstIdentifier(WO_PSTR(string), nullopt, {}, true);
-            AstTypeHolder* string_type = new AstTypeHolder(string_identifier);
-
-            AstValueTypeCast* cast = new AstValueTypeCast(string_type, value, false);
-
-            // Update source location
-            string_identifier->source_location = value->source_location;
-            string_type->source_location = value->source_location;
-
-            return cast;
-        }
-        auto pass_format_connect::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* first_string = WO_NEED_AST_VALUE(0);
-            AstToken* middle_string_literal = static_cast<AstToken*>(WO_NEED_AST_TYPE(1, AstBase::AST_TOKEN));
-            AstValueBase* last_value = WO_NEED_AST_VALUE(2);
-
-            AstValueLiteral* middle_string = new AstValueLiteral();
-            middle_string->decide_final_constant_value(middle_string_literal->m_token.identifier);
-
-            AstIdentifier* string_identifier = new AstIdentifier(WO_PSTR(string), nullopt, {}, true);
-            AstTypeHolder* string_type = new AstTypeHolder(string_identifier);
-            AstValueTypeCast* cast = new AstValueTypeCast(string_type, last_value, false);
-
-            AstValueBinaryOperator* first_middle_add =
-                new AstValueBinaryOperator(AstValueBinaryOperator::ADD, first_string, middle_string, false);
-
-            AstValueBinaryOperator* first_middle_last_add =
-                new AstValueBinaryOperator(AstValueBinaryOperator::ADD, first_middle_add, cast, false);
-
-            // Update source location
-            string_identifier->source_location = first_string->source_location;
-            string_type->source_location = first_string->source_location;
-            cast->source_location = first_string->source_location;
-            middle_string->source_location = middle_string_literal->source_location;
-            first_middle_add->source_location = first_string->source_location;
-
-            return first_middle_last_add;
-        }
-        auto pass_build_bind_monad::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* bind_value = WO_NEED_AST_VALUE(0);
-            AstValueBase* bind_func = WO_NEED_AST_VALUE(2);
-
-            AstIdentifier* bind_identifier = new AstIdentifier(WO_PSTR(bind));
-            AstValueVariable* bind_variable = new AstValueVariable(bind_identifier);
-            AstValueFunctionCall* bind_call = new AstValueFunctionCall(true, bind_variable, { bind_value, bind_func });
-
-            // Update source location
-            bind_identifier->source_location = bind_value->source_location;
-            bind_variable->source_location = bind_value->source_location;
-
-            return bind_call;
-        }
-        auto pass_build_map_monad::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* map_value = WO_NEED_AST_VALUE(0);
-            AstValueBase* map_func = WO_NEED_AST_VALUE(2);
-
-            AstIdentifier* map_identifier = new AstIdentifier(WO_PSTR(map));
-            AstValueVariable* map_variable = new AstValueVariable(map_identifier);
-            AstValueFunctionCall* map_call = new AstValueFunctionCall(true, map_variable, { map_value, map_func });
-
-            // Update source location
-            map_identifier->source_location = map_value->source_location;
-            map_variable->source_location = map_value->source_location;
-
-            return map_call;
-        }
-        auto pass_normal_function_call::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* call_func = WO_NEED_AST_VALUE(0);
-            AstList* call_arguments = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            vector<AstValueBase*> arguments;
-            arguments.reserve(call_arguments->m_list.size());
-
-            for (auto& argument : call_arguments->m_list)
-            {
-                wo_assert(argument->node_type >= AstBase::AST_VALUE_begin && argument->node_type < AstBase::AST_VALUE_end);
-                arguments.push_back(static_cast<AstValueBase*>(argument));
-            }
-
-            return new AstValueFunctionCall(false, call_func, arguments);
-        }
-        auto pass_directly_function_call::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* first_argument = WO_NEED_AST_VALUE(0);
-            AstValueBase* call_func = WO_NEED_AST_VALUE(2);
-
-            return new AstValueFunctionCall(true, call_func, { first_argument });
-        }
-        auto pass_directly_function_call_append_arguments::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueFunctionCall* direct_call =
-                static_cast<AstValueFunctionCall*>(WO_NEED_AST_TYPE(0, AstBase::AST_VALUE_FUNCTION_CALL));
-            optional<AstList*> arguments = nullopt;
-
-            wo_assert(direct_call->m_is_direct_call);
-
-            if (!WO_IS_EMPTY(1))
-                arguments = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            if (arguments)
-            {
-                for (auto* argument : arguments.value()->m_list)
-                {
-                    wo_assert(argument->node_type >= AstBase::AST_VALUE_begin && argument->node_type < AstBase::AST_VALUE_end);
-                    direct_call->m_arguments.push_back(static_cast<AstValueBase*>(argument));
-                }
-            }
-
-            // Update source location
-            direct_call->source_location.source_file = nullptr;
-
-            return direct_call;
-        }
-        auto pass_inverse_function_call::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* inverse_func = WO_NEED_AST_VALUE(0);
-            AstValueFunctionCall* function_call;
-            if (inverse_func->node_type == AstBase::AST_VALUE_FUNCTION_CALL)
-            {
-                function_call = static_cast<AstValueFunctionCall*>(inverse_func);
-
-                // Update source location
-                function_call->source_location.source_file = nullptr;
-            }
-            else
-                function_call = new AstValueFunctionCall(false, inverse_func, {});
-
-            AstValueBase* inverse_argument = WO_NEED_AST_VALUE(2);
-
-            if (function_call->m_is_direct_call)
-            {
-                auto insert_place = function_call->m_arguments.cbegin();
-                ++insert_place;
-                function_call->m_arguments.insert(insert_place, inverse_argument);
-            }
-            else
-            {
-                function_call->m_is_direct_call = true;
-                function_call->m_arguments.insert(function_call->m_arguments.begin(), inverse_argument);
-            }
-
-            return function_call;
-        }
-        auto pass_union_item::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            auto attrib = _process_access_modifier(input, 0);
-            token union_item = WO_NEED_TOKEN(1);
-
-            return new AstUnionItem(attrib, union_item.identifier, nullopt);
-        }
-        auto pass_union_item_constructor::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            auto attrib = _process_access_modifier(input, 0);
-            token union_item = WO_NEED_TOKEN(1);
-            AstTypeHolder* constructor_type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(3, AstBase::AST_TYPE_HOLDER));
-
-            return new AstUnionItem(attrib, union_item.identifier, constructor_type);
-        }
-        auto pass_union_declare::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            optional<AstDeclareAttribue*> attrib = nullopt;
-            optional<AstDeclareAttribue::accessc_attrib> construct_attribute =
-                _process_access_modifier(input, 2);
-            AstToken* union_name = static_cast<AstToken*>(WO_NEED_AST_TYPE(3, AstBase::AST_TOKEN));
-            optional<AstList*> union_template_params = nullopt;
-            AstList* union_items = static_cast<AstList*>(WO_NEED_AST_TYPE(6, AstBase::AST_LIST));
-
-            if (!WO_IS_EMPTY(0))
-                attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(0, AstBase::AST_DECLARE_ATTRIBUTE));
-            if (!WO_IS_EMPTY(4))
-                union_template_params = static_cast<AstList*>(WO_NEED_AST_TYPE(4, AstBase::AST_LIST));
-
-            vector<AstUnionItem*> items;
-            for (auto& item : union_items->m_list)
-            {
-                wo_assert(item->node_type == AstBase::AST_UNION_ITEM);
-                items.push_back(static_cast<AstUnionItem*>(item));
-            }
-
-            optional<vector<AstTemplateParam*>> template_params =
-                _process_template_params(union_template_params);
-
-            return new AstUnionDeclare(attrib, construct_attribute, union_name, template_params, items);
-        }
-        auto pass_union_pattern_identifier_or_takeplace::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            token identifier = WO_NEED_TOKEN(0);
-
-            wo_pstring_t identifier_name = identifier.identifier;
-            if (identifier_name == WO_PSTR(_))
-                return new AstPatternTakeplace();
-            else
-                return new AstPatternUnion(identifier_name, nullopt);
-        }
-        auto pass_union_pattern_contain_element::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            token identifier = WO_NEED_TOKEN(0);
-            AstPatternBase* element = static_cast<AstPatternBase*>(WO_NEED_AST_PATTERN(2));
-
-            return new AstPatternUnion(identifier.identifier, element);
-        }
-        auto pass_match_union_case::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstPatternBase* pattern = static_cast<AstPatternBase*>(WO_NEED_AST_PATTERN(0));
-            AstBase* body = WO_NEED_AST(2);
-
-            return new AstMatchCase(pattern, body);
-        }
-        auto pass_match::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* match_value = WO_NEED_AST_VALUE(2);
-            AstList* match_cases = static_cast<AstList*>(WO_NEED_AST_TYPE(5, AstBase::AST_LIST));
-
-            vector<AstMatchCase*> cases;
-            for (auto& match_case : match_cases->m_list)
-            {
-                wo_assert(match_case->node_type == AstBase::AST_MATCH_CASE);
-                cases.push_back(static_cast<AstMatchCase*>(match_case));
-            }
-
-            return new AstMatch(match_value, cases);
-        }
-        auto pass_pattern_identifier_or_takepace::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            token identifier = WO_NEED_TOKEN(0);
-
-            wo_pstring_t identifier_name = identifier.identifier;
-            if (identifier_name == WO_PSTR(_))
-                return new AstPatternTakeplace();
-            else
-                return new AstPatternSingle(false, identifier_name, nullopt);
-        }
-        auto pass_pattern_mut_identifier_or_takepace::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            token identifier = WO_NEED_TOKEN(1);
-
-            wo_pstring_t identifier_name = identifier.identifier;
-            if (identifier_name == WO_PSTR(_))
-                return new AstPatternTakeplace();
-            else
-                return new AstPatternSingle(true, identifier_name, nullopt);
-        }
-        auto pass_pattern_identifier_or_takepace_with_template::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            token identifier = WO_NEED_TOKEN(0);
-            AstList* template_arguments = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            // identifier_name == WO_PSTR(_)
-            // `_` here is useless and meaningless.
-            // TODO: Give error message.
-
-            return new AstPatternSingle(
-                false,
-                identifier.identifier,
-                _process_template_params(template_arguments).value());
-        }
-        auto pass_pattern_mut_identifier_or_takepace_with_template::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            token identifier = WO_NEED_TOKEN(1);
-            AstList* template_arguments = static_cast<AstList*>(WO_NEED_AST_TYPE(2, AstBase::AST_LIST));
-
-            // identifier_name == WO_PSTR(_)
-            // `_` here is useless and meaningless.
-            // TODO: Give error message.
-
-            return new AstPatternSingle(
-                true,
-                identifier.identifier,
-                _process_template_params(template_arguments).value());
-        }
-        auto pass_pattern_tuple::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            optional<AstList*> pattern_list = nullopt;
-
-            if (!WO_IS_EMPTY(1))
-                pattern_list = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            vector<AstPatternBase*> patterns;
-            if (pattern_list)
-            {
-                for (auto& pattern : pattern_list.value()->m_list)
-                {
-                    wo_assert(pattern->node_type >= AstBase::AST_PATTERN_begin && pattern->node_type < AstBase::AST_PATTERN_end);
-                    patterns.push_back(static_cast<AstPatternBase*>(pattern));
-                }
-            }
-            return new AstPatternTuple(patterns);
-        }
-        auto pass_variable_define_item::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstPatternBase* define_pattern = static_cast<AstPatternBase*>(WO_NEED_AST_PATTERN(0));
-            AstValueBase* define_value = WO_NEED_AST_VALUE(2);
-
-            return new AstVariableDefineItem(define_pattern, define_value);
-        }
-        auto pass_variable_defines::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            optional<AstDeclareAttribue*> attrib = nullopt;
-            AstList* items = static_cast<AstList*>(WO_NEED_AST_TYPE(2, AstBase::AST_LIST));
-
-            if (!WO_IS_EMPTY(0))
-                attrib = static_cast<AstDeclareAttribue*>(WO_NEED_AST_TYPE(0, AstBase::AST_DECLARE_ATTRIBUTE));
-
-            vector<AstVariableDefineItem*> defines;
-            for (auto& item : items->m_list)
-            {
-                wo_assert(item->node_type == AstBase::AST_VARIABLE_DEFINE_ITEM);
-                defines.push_back(static_cast<AstVariableDefineItem*>(item));
-            }
-
-            AstVariableDefines* variable_defines = new AstVariableDefines(attrib);
-            variable_defines->m_definitions = std::move(defines);
-
-            return variable_defines;
-        }
-        auto pass_conditional_expression::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* condition = WO_NEED_AST_VALUE(0);
-            AstValueBase* true_branch = WO_NEED_AST_VALUE(2);
-            AstValueBase* false_branch = WO_NEED_AST_VALUE(4);
-
-            return new AstValueTribleOperator(condition, true_branch, false_branch);
-        }
-        auto pass_type_from_identifier::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstIdentifier* identifier = static_cast<AstIdentifier*>(WO_NEED_AST_TYPE(0, AstBase::AST_IDENTIFIER));
-            return new AstTypeHolder(identifier);
-        }
-        auto pass_check_type_assert::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* value = WO_NEED_AST_VALUE(0);
-            AstTypeHolder* type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(1, AstBase::AST_TYPE_HOLDER));
-
-            return new AstValueTypeCheckAssert(type, value);
-        }
-        auto pass_check_type_is::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* value = WO_NEED_AST_VALUE(0);
-            AstTypeHolder* type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(1, AstBase::AST_TYPE_HOLDER));
-
             return new AstValueTypeCheckIs(type, value);
         }
-        auto pass_struct_member_init_pair::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            token member_name = WO_NEED_TOKEN(0);
-            AstValueBase* member_value = WO_NEED_AST_VALUE(2);
 
-            return new AstStructFieldValuePair(
-                member_name.identifier, member_value);
+        AstValueTypeCheckAssert* build_type_check_assert(AstValueBase* value, AstTypeHolder* type)
+        {
+            return new AstValueTypeCheckAssert(type, value);
         }
-        auto pass_struct_instance::build(lexer& lex, const astnode_builder::inputs_t& input)->produce
+
+        AstFakeValueUnpack* build_unpack(AstValueBase* value)
         {
-            optional<AstTypeHolder*> type = nullopt;
-            AstList* members = static_cast<AstList*>(WO_NEED_AST_TYPE(2, AstBase::AST_LIST));
+            return new AstFakeValueUnpack(value);
+        }
 
-            if (!WO_IS_EMPTY(0))
-                type = static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(0, AstBase::AST_TYPE_HOLDER));
+        AstValueIndex* build_index(AstValueBase* container, AstValueBase* index)
+        {
+            return new AstValueIndex(container, index);
+        }
 
-            vector<AstStructFieldValuePair*> fields;
-            unordered_set<wo_pstring_t> exist_field_name;
-            for (auto& field : members->m_list)
+        AstValueFunctionCall* build_function_call(
+            AstValueBase* function, vector<AstValueBase*> arguments)
+        {
+            return new AstValueFunctionCall(false, function, arguments);
+        }
+
+        AstValueFunctionCall* build_direct_call(AstValueBase* first_argument, AstValueBase* function)
+        {
+            return new AstValueFunctionCall(true, function, { first_argument });
+        }
+
+        AstValueFunctionCall* append_call_arguments(
+            AstValueFunctionCall* call, vector<AstValueBase*> arguments)
+        {
+            wo_assert(call->m_is_direct_call);
+
+            for (auto* argument : arguments)
+                call->m_arguments.push_back(argument);
+
+            // Update source location
+            call->source_location.source_file = nullptr;
+            return call;
+        }
+
+        AstValueFunctionCall* build_inverse_call(AstValueBase* function, AstValueBase* argument)
+        {
+            AstValueFunctionCall* call;
+            if (function->node_type == AstBase::AST_VALUE_FUNCTION_CALL)
             {
-                wo_assert(field->node_type == AstBase::AST_STRUCT_FIELD_VALUE_PAIR);
+                call = static_cast<AstValueFunctionCall*>(function);
 
-                AstStructFieldValuePair* field_pair = static_cast<AstStructFieldValuePair*>(field);
-                fields.push_back(field_pair);
+                // Update source location
+                call->source_location.source_file = nullptr;
+            }
+            else
+                call = new AstValueFunctionCall(false, function, {});
 
-                if (!exist_field_name.insert(field_pair->m_name).second)
-                    return token{ lex.record_lang_error(lexer::msglevel_t::error, field,
-                        diagnose::lang1::err_repeated_field_named{field_pair->m_name->c_str()}) };
+            if (call->m_is_direct_call)
+            {
+                // Behind the argument the call was made with.
+                call->m_arguments.insert(call->m_arguments.cbegin() + 1, argument);
+            }
+            else
+            {
+                call->m_is_direct_call = true;
+                call->m_arguments.insert(call->m_arguments.begin(), argument);
+            }
+
+            return call;
+        }
+
+        AstValueFunctionCall* build_bind_monad(AstValueBase* value, AstValueBase* function)
+        {
+            return build_monad_call(WO_PSTR(bind), value, function);
+        }
+
+        AstValueFunctionCall* build_map_monad(AstValueBase* value, AstValueBase* function)
+        {
+            return build_monad_call(WO_PSTR(map), value, function);
+        }
+
+        AstValueArrayOrVec* build_array_literal(vector<AstValueBase*> elements, bool is_vec)
+        {
+            return new AstValueArrayOrVec(elements, is_vec);
+        }
+
+        AstValueTuple* build_tuple_literal(vector<AstValueBase*> elements)
+        {
+            return new AstValueTuple(elements);
+        }
+
+        AstValueDictOrMap* build_map_literal(vector<AstKeyValuePair*> pairs, bool is_map)
+        {
+            return new AstValueDictOrMap(pairs, is_map);
+        }
+
+        optional<AstBase*> build_key_value(lexer& lex, AstValueArrayOrVec* key, AstValueBase* value)
+        {
+            if (key->m_making_vec || key->m_elements.size() != 1)
+            {
+                (void)lex.record_lang_error(
+                    lexer::msglevel_t::error, key,
+                    diagnose::parser::err_invalid_key_expr{});
+                return nullopt;
+            }
+
+            // NOTE: Abandon the key node.
+
+            return new AstKeyValuePair(key->m_elements.front(), value);
+        }
+
+        AstStructFieldValuePair* build_field_value(wo_pstring_t member, AstValueBase* value)
+        {
+            return new AstStructFieldValuePair(member, value);
+        }
+
+        optional<AstBase*> build_struct_literal(
+            lexer& lex, optional<AstTypeHolder*> type,
+            vector<AstStructFieldValuePair*> fields)
+        {
+            unordered_set<wo_pstring_t> exist_field_name;
+            for (auto* field : fields)
+            {
+                if (!exist_field_name.insert(field->m_name).second)
+                {
+                    (void)lex.record_lang_error(
+                        lexer::msglevel_t::error, field,
+                        diagnose::lang1::err_repeated_field_named{ field->m_name->c_str() });
+                    return nullopt;
+                }
             }
 
             return new AstValueStruct(type, fields);
         }
-        auto pass_array_instance::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        AstValueBase* build_format_string(
+            AstValueLiteral* begin, AstValueBase* expression, AstValueLiteral* end)
         {
-            AstList* elements = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
+            // The inner addition lies where the format string begins; the
+            // outer one is located by the rule, i.e. at the whole string.
+            auto* head = new AstValueBinaryOperator(
+                AstValueBinaryOperator::ADD, begin, expression, false);
+            head->source_location = begin->source_location;
 
-            vector<AstValueBase*> values;
-            for (auto& element : elements->m_list)
-            {
-                wo_assert(element->node_type >= AstBase::AST_VALUE_begin && element->node_type < AstBase::AST_VALUE_end);
-                values.push_back(static_cast<AstValueBase*>(element));
-            }
-
-            return new AstValueArrayOrVec(values, false);
+            return new AstValueBinaryOperator(
+                AstValueBinaryOperator::ADD, head, end, false);
         }
-        auto pass_vec_instance::build(lexer&, const astnode_builder::inputs_t& input)->produce
+
+        AstValueBase* build_format_cast(AstValueBase* expression)
         {
-            AstList* elements = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            vector<AstValueBase*> values;
-            for (auto& element : elements->m_list)
-            {
-                wo_assert(element->node_type >= AstBase::AST_VALUE_begin && element->node_type < AstBase::AST_VALUE_end);
-                values.push_back(static_cast<AstValueBase*>(element));
-            }
-
-            return new AstValueArrayOrVec(values, true);
+            return cast_to_string(expression, expression->source_location);
         }
-        auto pass_dict_field_init_pair::build(lexer& lex, const astnode_builder::inputs_t& input)->produce
+
+        AstValueBase* build_format_concat(
+            AstValueBase* ahead, AstValueLiteral* piece, AstValueBase* expression)
         {
-            AstValueArrayOrVec* key = static_cast<AstValueArrayOrVec*>(WO_NEED_AST_TYPE(0, AstBase::AST_VALUE_ARRAY_OR_VEC));
-            AstValueBase* value = WO_NEED_AST_VALUE(2);
+            auto* cast = cast_to_string(expression, ahead->source_location);
+            cast->source_location = ahead->source_location;
 
-            if (key->m_making_vec || key->m_elements.size() != 1)
-                return token{ lex.record_lang_error(lexer::msglevel_t::error, key, diagnose::parser::err_invalid_key_expr{}) };
+            // The inner addition lies where the format string begins; the
+            // outer one is located by the rule.
+            auto* head = new AstValueBinaryOperator(
+                AstValueBinaryOperator::ADD, ahead, piece, false);
+            head->source_location = ahead->source_location;
 
-            // NOTE: Abondon the key node.
-
-            return new AstKeyValuePair(key->m_elements.front(), value);
-        }
-        auto pass_dict_instance::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstList* elements = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            vector<AstKeyValuePair*> pairs;
-            for (auto& element : elements->m_list)
-            {
-                wo_assert(element->node_type == AstBase::AST_KEY_VALUE_PAIR);
-                pairs.push_back(static_cast<AstKeyValuePair*>(element));
-            }
-
-            return new AstValueDictOrMap(pairs, false);
-        }
-        auto pass_map_instance::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstList* elements = static_cast<AstList*>(WO_NEED_AST_TYPE(1, AstBase::AST_LIST));
-
-            vector<AstKeyValuePair*> pairs;
-            for (auto& element : elements->m_list)
-            {
-                wo_assert(element->node_type == AstBase::AST_KEY_VALUE_PAIR);
-                pairs.push_back(static_cast<AstKeyValuePair*>(element));
-            }
-
-            return new AstValueDictOrMap(pairs, true);
-        }
-        auto pass_tuple_instance::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstList* elements = static_cast<AstList*>(WO_NEED_AST_TYPE(0, AstBase::AST_LIST));
-
-            vector<AstValueBase*> values;
-            for (auto& element : elements->m_list)
-            {
-                wo_assert(element->node_type >= AstBase::AST_VALUE_begin && element->node_type < AstBase::AST_VALUE_end);
-                values.push_back(static_cast<AstValueBase*>(element));
-            }
-
-            return new AstValueTuple(values);
-        }
-        auto pass_index_operation_regular::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* value = WO_NEED_AST_VALUE(0);
-            AstValueBase* index = WO_NEED_AST_VALUE(2);
-
-            return new AstValueIndex(value, index);
-        }
-        auto pass_index_operation_member::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* value = WO_NEED_AST_VALUE(0);
-            AstToken* index = static_cast<AstToken*>(WO_NEED_AST_TYPE(2, AstBase::AST_TOKEN));
-
-            AstValueLiteral* index_literal = new AstValueLiteral();
-            switch (index->m_token.type)
-            {
-            case lex_type::l_identifier:
-                index_literal->decide_final_constant_value(
-                    index->m_token.identifier);
-                break;
-            case lex_type::l_literal_integer:
-                index_literal->decide_final_constant_value(
-                    (int64_t)lexer::read_from_literal(index->m_token.identifier->c_str()));
-                break;
-            default:
-                wo_error("Unknown index type.");
-                return token{ lex_type::l_error };
-            }
-
-            // Update source location
-            index_literal->source_location = index->source_location;
-
-            return new AstValueIndex(value, index_literal);
-        }
-        auto pass_defer::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstScope* body = static_cast<AstScope*>(WO_NEED_AST_TYPE(1, AstBase::AST_SCOPE));
-            body->m_is_defer_scope = true;
-            return new AstDefer(body);
-        }
-        auto pass_expand_arguments::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* value = WO_NEED_AST_VALUE(0);
-            return new AstFakeValueUnpack(value);
-        }
-        auto pass_variadic_arguments_pack::build(lexer&, const astnode_builder::inputs_t&)->produce
-        {
-            return new AstValueVariadicArgumentsPack();
-        }
-        auto pass_create_template_argument::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            if (input.size() == 1)
-            {
-                return new AstTemplateArgument(
-                    static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(0, AstBase::AST_TYPE_HOLDER)));
-            }
-            else
-            {
-                wo_assert(input.size() == 3);
-                return new AstTemplateArgument(WO_NEED_AST_VALUE(1));
-            }
-        }
-        auto pass_create_template_param::build(lexer&, const astnode_builder::inputs_t& input)->produce
-        {
-            if (input.size() == 1)
-            {
-                return new AstTemplateParam(
-                    WO_NEED_TOKEN(0).identifier,
-                    nullopt);
-            }
-            else
-            {
-                wo_assert(input.size() == 3);
-                return new AstTemplateParam(
-                    WO_NEED_TOKEN(0).identifier,
-                    static_cast<AstTypeHolder*>(WO_NEED_AST_TYPE(2, AstBase::AST_TYPE_HOLDER)));
-            }
-        }
-        auto pass_extern::build(lexer& lex, const astnode_builder::inputs_t& input)->produce
-        {
-            AstValueBase* symbol;
-            optional<AstValueBase*> library = nullopt;
-
-            if (input.size() == 6)
-            {
-                library = WO_NEED_AST_VALUE(2);
-                symbol = WO_NEED_AST_VALUE(4);
-            }
-            else
-            {
-                wo_assert(input.size() == 4);
-                symbol = WO_NEED_AST_VALUE(2);
-            }
-
-            return new AstExternInformation(
-                symbol,
-                library);
-        }
-    }
-
-    namespace ast
-    {
-        void init_builder()
-        {
-#define WO_AST_BUILDER(...) _registed_builder_function_id_list[meta::type_hash<__VA_ARGS__>] = _register_builder<__VA_ARGS__>(); 
-            WO_AST_BUILDER(pass_direct_keep_source_location<0>);
-            WO_AST_BUILDER(pass_direct_keep_source_location<1>);
-            WO_AST_BUILDER(pass_direct<0>);
-            WO_AST_BUILDER(pass_direct<1>);
-            WO_AST_BUILDER(pass_direct<2>);
-            WO_AST_BUILDER(pass_create_list<0>);
-            WO_AST_BUILDER(pass_create_list<1>);
-            WO_AST_BUILDER(pass_repl_expression);
-            WO_AST_BUILDER(pass_append_list<1, 0>);
-            WO_AST_BUILDER(pass_append_list<0, 1>);
-            WO_AST_BUILDER(pass_append_list<2, 0>);
-            WO_AST_BUILDER(pass_append_list<1, 2>);
-            WO_AST_BUILDER(pass_append_list<1, 3>);
-            WO_AST_BUILDER(pass_sentence_block<0>);
-            WO_AST_BUILDER(pass_sentence_block<1>);
-            WO_AST_BUILDER(pass_mark_label);
-            WO_AST_BUILDER(pass_import_files);
-            WO_AST_BUILDER(pass_using_namespace);
-            WO_AST_BUILDER(pass_empty);
-            WO_AST_BUILDER(pass_token);
-            WO_AST_BUILDER(pass_useless_token);
-            WO_AST_BUILDER(pass_enum_item_create);
-            WO_AST_BUILDER(pass_enum_finalize);
-            WO_AST_BUILDER(pass_namespace);
-            WO_AST_BUILDER(pass_type_declare);
-            WO_AST_BUILDER(pass_type_declare_namespace);
-            WO_AST_BUILDER(pass_alias_type_as);
-            WO_AST_BUILDER(pass_alias_value_as);
-            WO_AST_BUILDER(pass_build_where_constraint);
-            WO_AST_BUILDER(pass_func_def_named);
-            WO_AST_BUILDER(pass_func_def_oper);
-            WO_AST_BUILDER(pass_func_lambda_ml);
-            WO_AST_BUILDER(pass_func_lambda);
-            WO_AST_BUILDER(pass_break);
-            WO_AST_BUILDER(pass_break_label);
-            WO_AST_BUILDER(pass_continue);
-            WO_AST_BUILDER(pass_continue_label);
-            WO_AST_BUILDER(pass_return);
-            WO_AST_BUILDER(pass_return_value);
-            WO_AST_BUILDER(pass_return_lambda);
-            WO_AST_BUILDER(pass_if);
-            WO_AST_BUILDER(pass_while);
-            WO_AST_BUILDER(pass_for_defined);
-            WO_AST_BUILDER(pass_for_expr);
-            WO_AST_BUILDER(pass_foreach);
-            WO_AST_BUILDER(pass_mark_mut);
-            WO_AST_BUILDER(pass_mark_immut);
-            WO_AST_BUILDER(pass_typeof);
-            WO_AST_BUILDER(pass_underlying);
-            WO_AST_BUILDER(pass_build_identifier_typeof);
-            WO_AST_BUILDER(pass_build_identifier_normal);
-            WO_AST_BUILDER(pass_build_identifier_global);
-            WO_AST_BUILDER(pass_type_nil);
-            WO_AST_BUILDER(pass_type_func);
-            WO_AST_BUILDER(pass_type_struct_field);
-            WO_AST_BUILDER(pass_type_struct);
-            WO_AST_BUILDER(pass_type_from_identifier);
-            WO_AST_BUILDER(pass_type_tuple);
-            WO_AST_BUILDER(pass_type_mutable);
-            WO_AST_BUILDER(pass_type_immutable);
-            WO_AST_BUILDER(pass_attribute);
-            WO_AST_BUILDER(pass_attribute_append);
-            WO_AST_BUILDER(pass_pattern_for_assign);
-            WO_AST_BUILDER(pass_reverse_vardef);
-            WO_AST_BUILDER(pass_func_argument);
-            WO_AST_BUILDER(pass_do_void_cast);
-            WO_AST_BUILDER(pass_assign_operation);
-            WO_AST_BUILDER(pass_binary_operation);
-            WO_AST_BUILDER(pass_literal);
-            WO_AST_BUILDER(pass_literal_char);
-            WO_AST_BUILDER(pass_typeid);
-            WO_AST_BUILDER(pass_typeid_with_expr);
-            WO_AST_BUILDER(pass_unary_operation);
-            WO_AST_BUILDER(pass_variable);
-            WO_AST_BUILDER(pass_cast_type);
-            WO_AST_BUILDER(pass_format_finish);
-            WO_AST_BUILDER(pass_format_cast_string);
-            WO_AST_BUILDER(pass_format_connect);
-            WO_AST_BUILDER(pass_build_bind_monad);
-            WO_AST_BUILDER(pass_build_map_monad);
-            WO_AST_BUILDER(pass_normal_function_call);
-            WO_AST_BUILDER(pass_directly_function_call);
-            WO_AST_BUILDER(pass_directly_function_call_append_arguments);
-            WO_AST_BUILDER(pass_inverse_function_call);
-            WO_AST_BUILDER(pass_union_item);
-            WO_AST_BUILDER(pass_union_item_constructor);
-            WO_AST_BUILDER(pass_union_declare);
-            WO_AST_BUILDER(pass_union_pattern_identifier_or_takeplace);
-            WO_AST_BUILDER(pass_union_pattern_contain_element);
-            WO_AST_BUILDER(pass_match_union_case);
-            WO_AST_BUILDER(pass_match);
-            WO_AST_BUILDER(pass_pattern_identifier_or_takepace);
-            WO_AST_BUILDER(pass_pattern_mut_identifier_or_takepace);
-            WO_AST_BUILDER(pass_pattern_identifier_or_takepace_with_template);
-            WO_AST_BUILDER(pass_pattern_mut_identifier_or_takepace_with_template);
-            WO_AST_BUILDER(pass_pattern_tuple);
-            WO_AST_BUILDER(pass_variable_define_item);
-            WO_AST_BUILDER(pass_variable_defines);
-            WO_AST_BUILDER(pass_conditional_expression);
-            WO_AST_BUILDER(pass_check_type_assert);
-            WO_AST_BUILDER(pass_check_type_is);
-            WO_AST_BUILDER(pass_struct_member_init_pair);
-            WO_AST_BUILDER(pass_struct_instance);
-            WO_AST_BUILDER(pass_array_instance);
-            WO_AST_BUILDER(pass_vec_instance);
-            WO_AST_BUILDER(pass_dict_instance);
-            WO_AST_BUILDER(pass_map_instance);
-            WO_AST_BUILDER(pass_tuple_instance);
-            WO_AST_BUILDER(pass_dict_field_init_pair);
-            WO_AST_BUILDER(pass_index_operation_regular);
-            WO_AST_BUILDER(pass_index_operation_member);
-            WO_AST_BUILDER(pass_defer);
-            WO_AST_BUILDER(pass_expand_arguments);
-            WO_AST_BUILDER(pass_variadic_arguments_pack);
-            WO_AST_BUILDER(pass_extern);
-            WO_AST_BUILDER(pass_func_def_extn);
-            WO_AST_BUILDER(pass_func_def_extn_oper);
-            WO_AST_BUILDER(pass_create_template_argument);
-            WO_AST_BUILDER(pass_create_template_param);
-#undef WO_AST_BUILDER
-        }
-        void shutdown_builder()
-        {
-            _registed_builder_function_id_list.clear();
+            return new AstValueBinaryOperator(
+                AstValueBinaryOperator::ADD, head, cast, false);
         }
     }
 #endif

@@ -22,53 +22,32 @@
  *     longer accepted; `(T,)` and `(T, ...)` still are.
  */
 %{
-#include "wo_lang_parser.hpp"
+#include "wo_lang_ast_builder.hpp"
 
 #define YYSTYPE ::wo::parser::value
 
-/* Variadic: an A_APPEND_* macro expands to a template-id, and the comma in
- * that template argument list reaches BID as an argument separator. */
-#define BID(...)        (::wo::parser::builder_id< ::wo::ast::__VA_ARGS__ >())
-
-/* The right-hand side of a rule is the `yym` values that end at the top of
- * the parser's value stack; they are handed to the builder as that slice.
- * Collected into a braced list instead, every rule owned a copy of them in
- * yyparse's frame: over 100 KB per parse in a debug build, multiplied by
- * every level of a nested `import`. The R<n> arguments are the `$n` of the
- * rule and are not read. Variadic for the same reason as BID. */
-#define REDUCE(...)     (::wo::parser::reduce(BID(__VA_ARGS__), *ctx, yystack.l_mark + 1 - yym, yym))
-#define R0(B)           REDUCE(B)
-#define R1(B, A1)       REDUCE(B)
-#define R2(B, A1, A2)   REDUCE(B)
-#define R3(B, A1, A2, A3) \
-    REDUCE(B)
-#define R4(B, A1, A2, A3, A4) \
-    REDUCE(B)
-#define R5(B, A1, A2, A3, A4, A5) \
-    REDUCE(B)
-#define R6(B, A1, A2, A3, A4, A5, A6) \
-    REDUCE(B)
-#define R7(B, A1, A2, A3, A4, A5, A6, A7) \
-    REDUCE(B)
-#define R8(B, A1, A2, A3, A4, A5, A6, A7, A8) \
-    REDUCE(B)
-#define R9(B, A1, A2, A3, A4, A5, A6, A7, A8, A9) \
-    REDUCE(B)
-#define R10(B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) \
-    REDUCE(B)
-#define R11(B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) \
-    REDUCE(B)
-#define R12(B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) \
-    REDUCE(B)
-
-/* pass_append_list<from, to> has a comma in its template argument list, so it
- * cannot be written directly in an R<n> call; alias it so the R<n> macros see
- * a single argument. BID re-joins the two pieces after this expansion. */
-#define A_APPEND_1_0 pass_append_list<1, 0>
-#define A_APPEND_2_0 pass_append_list<2, 0>
-#define A_APPEND_0_1 pass_append_list<0, 1>
-#define A_APPEND_1_2 pass_append_list<1, 2>
-#define A_APPEND_1_3 pass_append_list<1, 3>
+/* Every action yields its result through one of:
+ *
+ *   REDUCE(build call)  The arguments of the call are typed views of the
+ *                       right-hand side (`$n.as<T>()`, `$n.maybe<T>()`,
+ *                       `items<T>($n)`, ...); the node the call returns is
+ *                       located at the span of the rule.
+ *   PASS($n)            The rule yields RHS symbol n as it is; in a rule with
+ *                       more than one symbol a node takes the whole rule.
+ *   KEEP($n)            The same, but the symbol keeps the span it has.
+ *   ABSENT              The rule yields nothing: an optional construct that
+ *                       was not written, or one that only reported an error.
+ *
+ * The right-hand side is the `yym` values that end at the top of the parser's
+ * value stack. They are handed over in place rather than collected into a
+ * container: the collected copy put over 100 KB in yyparse's frame in a debug
+ * build, multiplied by every level of a nested `import`. The build call sits
+ * in a lambda because it must not be evaluated once an earlier build has
+ * failed, when the slots hold nothing left to view. */
+#define REDUCE(EXPR) (::wo::parser::reduce(*ctx, yystack.l_mark + 1 - yym, yym, [&]() { return (EXPR); }))
+#define PASS(SLOT)   REDUCE(::wo::parser::passed { SLOT })
+#define KEEP(SLOT)   REDUCE(::wo::parser::kept { SLOT })
+#define ABSENT       REDUCE(::wo::parser::no_node {})
 %}
 
 %pure-parser
@@ -195,7 +174,6 @@
 PROGRAM_AUGMENTED
     : PROGRAM
         {
-            $$ = R1(pass_direct<0>, $1);
             ctx->result = $1;
             ctx->result_valid = true;
         }
@@ -204,1850 +182,1991 @@ PROGRAM_AUGMENTED
 PROGRAM
     : /* empty */
         {
-            $$ = ::wo::parser::make_empty_token(*ctx);
+            $$ = ABSENT;
+            ctx->source_is_empty = true;
         }
     | USELESS_TOKEN
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | PARAGRAPH
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | EXPRESSION
         {
-            $$ = R1(pass_repl_expression, $1);
+            $$ = REDUCE(ast::build_echo_for_repl($1.as<ast::AstValueBase>()));
         }
     ;
 
 PARAGRAPH
     : SENTENCE_LIST
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 SENTENCE_LIST
     : SENTENCE_LIST SENTENCE
         {
-            $$ = R2(A_APPEND_1_0, $1, $2);
+            $$ = REDUCE(appended<ast::AstBase>($1, $2));
         }
     | SENTENCE
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstBase>($1));
         }
     ;
 
 SENTENCE
     : T_l_defer BLOCKED_SENTENCE
         {
-            $$ = R2(pass_defer, $1, $2);
+            $$ = REDUCE(ast::build_defer($2.as<ast::AstScope>()));
         }
     | IMPORT_SENTENCE T_l_semicolon
         {
-            $$ = R2(pass_direct<0>, $1, $2);
+            $$ = PASS($1);
         }
     | DECL_ATTRIBUTE T_l_using SCOPED_LIST_NORMAL T_l_semicolon
         {
-            $$ = R4(pass_using_namespace, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_using_namespace(ctx->lex, items<ast::AstToken>($3)));
         }
     | DECL_TYPE SENTENCE_BLOCK_MAY_SEMICOLON
         {
-            $$ = R2(pass_type_declare_namespace, $1, $2);
+            $$ = REDUCE(ast::build_type_declaration(
+                $1.as<ast::AstTypeDeclare>(), ast::type_block($2)));
         }
     | DECL_ATTRIBUTE T_l_alias IDENTIFIER DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY T_l_typemark TYPE T_l_semicolon
         {
-            $$ = R7(pass_alias_type_as, $1, $2, $3, $4, $5, $6, $7);
+            $$ = REDUCE(ast::build_alias_type(
+                $1.maybe<ast::AstDeclareAttribue>(), $3.identifier(),
+                maybe_items<ast::AstTemplateParam>($4), $6.as<ast::AstTypeHolder>()));
         }
     | DECL_ATTRIBUTE T_l_alias IDENTIFIER DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY T_l_assign SCOPED_IDENTIFIER_FOR_VAL T_l_semicolon
         {
-            $$ = R7(pass_alias_value_as, $1, $2, $3, $4, $5, $6, $7);
+            $$ = REDUCE(ast::build_alias_value(
+                $1.maybe<ast::AstDeclareAttribue>(), $3.identifier(),
+                maybe_items<ast::AstTemplateParam>($4), $6.as<ast::AstIdentifier>()));
         }
     | DECL_ENUM
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | DECL_NAMESPACE
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | SENTENCE_BLOCK
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | T_l_semicolon
         {
-            $$ = R1(pass_empty, $1);
+            $$ = REDUCE(ast::empty_statement());
         }
     | FUNC_DEFINE_WITH_NAME
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | MAY_LABELED_LOOP
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | T_l_break T_l_semicolon
         {
-            $$ = R2(pass_break, $1, $2);
+            $$ = REDUCE(ast::build_break(std::nullopt));
         }
     | T_l_continue T_l_semicolon
         {
-            $$ = R2(pass_continue, $1, $2);
+            $$ = REDUCE(ast::build_continue(std::nullopt));
         }
     | T_l_break IDENTIFIER T_l_semicolon
         {
-            $$ = R3(pass_break_label, $1, $2, $3);
+            $$ = REDUCE(ast::build_break($2.identifier()));
         }
     | T_l_continue IDENTIFIER T_l_semicolon
         {
-            $$ = R3(pass_continue_label, $1, $2, $3);
+            $$ = REDUCE(ast::build_continue($2.identifier()));
         }
     | IF
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | VAR_DEFINE_LET_SENTENCE T_l_semicolon
         {
-            $$ = R2(pass_direct<0>, $1, $2);
+            $$ = PASS($1);
         }
     | T_l_return EXPRESSION T_l_semicolon
         {
-            $$ = R3(pass_return_value, $1, $2, $3);
+            $$ = REDUCE(ast::build_return($2.as<ast::AstValueBase>()));
         }
     | T_l_return T_l_semicolon
         {
-            $$ = R2(pass_return, $1, $2);
+            $$ = REDUCE(ast::build_return(std::nullopt));
         }
     | EXPRESSION T_l_semicolon
         {
-            $$ = R2(pass_direct_keep_source_location<0>, $1, $2);
+            $$ = KEEP($1);
         }
     | DECL_UNION
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | MATCH_BLOCK
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | error T_l_semicolon
         {
-            /* statement-level recovery: discard the bad statement */
-            $$ = R0(pass_empty);
+            /* statement-level recovery: the bad statement is dropped */
+            $$ = REDUCE(ast::empty_statement());
         }
     ;
 
 IMPORT_SENTENCE
     : T_l_import SCOPED_LIST_NORMAL
         {
-            $$ = R2(pass_import_files, $1, $2);
+            $$ = REDUCE(ast::build_import(ctx->lex, $2.as<ast::AstList>(), false));
         }
     | T_l_export T_l_import SCOPED_LIST_NORMAL
         {
-            $$ = R3(pass_import_files, $1, $2, $3);
+            $$ = REDUCE(ast::build_import(ctx->lex, $3.as<ast::AstList>(), true));
         }
     ;
 
 DECL_TYPE
     : DECL_ATTRIBUTE T_l_type IDENTIFIER DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY T_l_typemark ACCESS_MODIFIER_MAY_EMPTY TYPE
         {
-            $$ = R7(pass_type_declare, $1, $2, $3, $4, $5, $6, $7);
+            $$ = REDUCE(ast::build_type_declare(
+                $1.maybe<ast::AstDeclareAttribue>(), $3.identifier(),
+                maybe_items<ast::AstTemplateParam>($4), ast::access_modifier($6),
+                $7.as<ast::AstTypeHolder>()));
         }
     ;
 
 SENTENCE_BLOCK_MAY_SEMICOLON
     : T_l_semicolon
         {
-            $$ = R1(pass_empty, $1);
+            $$ = ABSENT;
         }
     | SENTENCE_BLOCK
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 DECL_ENUM
     : DECL_ATTRIBUTE T_l_enum ACCESS_MODIFIER_MAY_EMPTY AST_TOKEN_IDENTIFER T_l_left_curly_braces ENUM_ITEMS T_l_right_curly_braces
         {
-            $$ = R7(pass_enum_finalize, $1, $2, $3, $4, $5, $6, $7);
+            $$ = REDUCE(ast::build_enum_declare(
+                $1.maybe<ast::AstDeclareAttribue>(), ast::access_modifier($3),
+                $4.as<ast::AstToken>(), items<ast::AstEnumItem>($6)));
         }
     ;
 
 ENUM_ITEMS
     : ENUM_ITEM_LIST COMMA_MAY_EMPTY
         {
-            $$ = R2(pass_direct<0>, $1, $2);
+            $$ = PASS($1);
         }
     ;
 
 ENUM_ITEM_LIST
     : ENUM_ITEM
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstEnumItem>($1));
         }
     | ENUM_ITEM_LIST T_l_comma ENUM_ITEM
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstEnumItem>($1, $3));
         }
     ;
 
 ENUM_ITEM
     : ACCESS_MODIFIER_MAY_EMPTY IDENTIFIER
         {
-            $$ = R2(pass_enum_item_create, $1, $2);
+            $$ = REDUCE(ast::build_enum_item(
+                ast::access_modifier($1), $2.identifier(), std::nullopt));
         }
     | ACCESS_MODIFIER_MAY_EMPTY IDENTIFIER T_l_assign EXPRESSION
         {
-            $$ = R4(pass_enum_item_create, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_enum_item(
+                ast::access_modifier($1), $2.identifier(), $4.as<ast::AstValueBase>()));
         }
     ;
 
 DECL_NAMESPACE
     : T_l_namespace SPACE_NAME_LIST SENTENCE_BLOCK
         {
-            $$ = R3(pass_namespace, $1, $2, $3);
+            $$ = REDUCE(ast::build_namespace(ast::names($2), ast::block_content($3)));
         }
     ;
 
 SPACE_NAME_LIST
     : SPACE_NAME
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstToken>($1));
         }
     | SPACE_NAME_LIST T_l_scopeing SPACE_NAME
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstToken>($1, $3));
         }
     ;
 
 SPACE_NAME
     : IDENTIFIER
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name($1.identifier()));
         }
     ;
 
 BLOCKED_SENTENCE
     : SENTENCE
         {
-            $$ = R1(pass_sentence_block<0>, $1);
+            $$ = REDUCE(ast::as_block($1.as()));
         }
     ;
 
 SENTENCE_BLOCK
     : T_l_left_curly_braces PARAGRAPH T_l_right_curly_braces
         {
-            $$ = R3(pass_sentence_block<1>, $1, $2, $3);
+            $$ = REDUCE(ast::as_block($2.as()));
         }
     | T_l_left_curly_braces T_l_right_curly_braces
         {
-            $$ = R2(pass_empty, $1, $2);
+            $$ = REDUCE(ast::empty_statement());
         }
     ;
 
 DECL_ATTRIBUTE
     : DECL_ATTRIBUTE_ITEMS
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     ;
 
 DECL_ATTRIBUTE_ITEMS
     : DECL_ATTRIBUTE_ITEM
         {
-            $$ = R1(pass_attribute, $1);
+            $$ = PASS($1);
         }
     | DECL_ATTRIBUTE_ITEMS DECL_ATTRIBUTE_ITEM
         {
-            $$ = R2(pass_attribute_append, $1, $2);
+            $$ = REDUCE(ast::merge_declare_attributes(
+                ctx->lex, $1.as<ast::AstDeclareAttribue>(), $2.as<ast::AstDeclareAttribue>()));
         }
     ;
 
 DECL_ATTRIBUTE_ITEM
     : LIFECYCLE_MODIFER
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | EXTERNAL_MODIFER
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | ACCESS_MODIFIER
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 LIFECYCLE_MODIFER
     : T_l_static
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_declare_attribute(ast::AstDeclareAttribue::STATIC));
         }
     ;
 
 EXTERNAL_MODIFER
     : T_l_extern
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_declare_attribute(ast::AstDeclareAttribue::EXTERNAL));
         }
     ;
 
 ACCESS_MODIFIER
     : T_l_pub
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_declare_attribute(ast::AstDeclareAttribue::PUBLIC));
         }
     | T_l_internal
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_declare_attribute(ast::AstDeclareAttribue::INTERNAL));
         }
     | T_l_local
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_declare_attribute(ast::AstDeclareAttribue::LOCAL));
         }
     ;
 
 WHERE_CONSTRAINT_WITH_SEMICOLON
     : WHERE_CONSTRAINT T_l_semicolon
         {
-            $$ = R2(pass_direct<0>, $1, $2);
+            $$ = PASS($1);
         }
     | /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     ;
 
 WHERE_CONSTRAINT_MAY_EMPTY
     : WHERE_CONSTRAINT
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     ;
 
 WHERE_CONSTRAINT
     : T_l_where CONSTRAINT_LIST COMMA_MAY_EMPTY
         {
-            $$ = R3(pass_build_where_constraint, $1, $2, $3);
+            $$ = REDUCE(ast::build_where_constraints(items<ast::AstValueBase>($2)));
         }
     ;
 
 CONSTRAINT_LIST
     : EXPRESSION
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstValueBase>($1));
         }
     | CONSTRAINT_LIST T_l_comma EXPRESSION
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstValueBase>($1, $3));
         }
     ;
 
 FUNC_DEFINE_WITH_NAME
     : DECL_ATTRIBUTE T_l_func AST_TOKEN_IDENTIFER DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY T_l_left_brackets ARGDEFINE T_l_right_brackets RETURN_TYPE_DECLEAR_MAY_EMPTY WHERE_CONSTRAINT_WITH_SEMICOLON SENTENCE_BLOCK
         {
-            $$ = R10(pass_func_def_named, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
+            $$ = REDUCE(ast::build_function_define(
+                $1.maybe<ast::AstDeclareAttribue>(), $3.as<ast::AstToken>(),
+                maybe_items<ast::AstTemplateParam>($4), ast::parameters(ctx->lex, $6),
+                $8.maybe<ast::AstTypeHolder>(), $9.maybe<ast::AstWhereConstraints>(),
+                $10.as()));
         }
     | DECL_ATTRIBUTE T_l_func T_l_operator OVERLOADINGABLE_OPERATOR DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY T_l_left_brackets ARGDEFINE T_l_right_brackets RETURN_TYPE_DECLEAR_MAY_EMPTY WHERE_CONSTRAINT_WITH_SEMICOLON SENTENCE_BLOCK
         {
-            $$ = R11(pass_func_def_oper, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
+            $$ = REDUCE(ast::build_function_define(
+                $1.maybe<ast::AstDeclareAttribue>(), $4.as<ast::AstToken>(),
+                maybe_items<ast::AstTemplateParam>($5), ast::parameters(ctx->lex, $7),
+                $9.maybe<ast::AstTypeHolder>(), $10.maybe<ast::AstWhereConstraints>(),
+                $11.as()));
         }
     | EXTERN_FROM DECL_ATTRIBUTE T_l_func AST_TOKEN_IDENTIFER DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY T_l_left_brackets ARGDEFINE T_l_right_brackets RETURN_TYPE_DECLEAR WHERE_CONSTRAINT_MAY_EMPTY T_l_semicolon
         {
-            $$ = R11(pass_func_def_extn, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
+            $$ = REDUCE(ast::build_extern_function(
+                $1.as<ast::AstExternInformation>(), $2.maybe<ast::AstDeclareAttribue>(),
+                $4.as<ast::AstToken>(), maybe_items<ast::AstTemplateParam>($5),
+                ast::parameters(ctx->lex, $7), $9.as<ast::AstTypeHolder>(),
+                $10.maybe<ast::AstWhereConstraints>()));
         }
     | EXTERN_FROM DECL_ATTRIBUTE T_l_func T_l_operator OVERLOADINGABLE_OPERATOR DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY T_l_left_brackets ARGDEFINE T_l_right_brackets RETURN_TYPE_DECLEAR WHERE_CONSTRAINT_MAY_EMPTY T_l_semicolon
         {
-            $$ = R12(pass_func_def_extn_oper, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
+            $$ = REDUCE(ast::build_extern_function(
+                $1.as<ast::AstExternInformation>(), $2.maybe<ast::AstDeclareAttribue>(),
+                $5.as<ast::AstToken>(), maybe_items<ast::AstTemplateParam>($6),
+                ast::parameters(ctx->lex, $8), $10.as<ast::AstTypeHolder>(),
+                $11.maybe<ast::AstWhereConstraints>()));
         }
     ;
 
 OVERLOADINGABLE_OPERATOR
     : T_l_add
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_ADD)));
         }
     | T_l_sub
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_SUB)));
         }
     | T_l_mul
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_MUL)));
         }
     | T_l_div
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_DIV)));
         }
     | T_l_mod
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_MOD)));
         }
     | T_l_less
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_LESS)));
         }
     | T_l_larg
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_GREAT)));
         }
     | T_l_less_or_equal
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_LESSEQ)));
         }
     | T_l_larg_or_equal
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_GREATEQ)));
         }
     | T_l_equal
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_EQ)));
         }
     | T_l_not_equal
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_NEQ)));
         }
     | T_l_land
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_LAND)));
         }
     | T_l_lor
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_LOR)));
         }
     | T_l_index_begin T_l_index_end
         {
-            $$ = R2(pass_token, $1, $2);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_INDEX)));
         }
     | T_l_as
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name(WO_PSTR(operator_AS)));
         }
     ;
 
 EXTERN_FROM
     : T_l_extern T_l_left_brackets EXPRESSION T_l_comma EXPRESSION T_l_right_brackets
         {
-            $$ = R6(pass_extern, $1, $2, $3, $4, $5, $6);
+            $$ = REDUCE(ast::build_extern_information(
+                $5.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | T_l_extern T_l_left_brackets EXPRESSION T_l_right_brackets
         {
-            $$ = R4(pass_extern, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_extern_information($3.as<ast::AstValueBase>(), std::nullopt));
         }
     ;
 
 MAY_LABELED_LOOP
     : IDENTIFIER T_l_at LOOP
         {
-            $$ = R3(pass_mark_label, $1, $2, $3);
+            $$ = REDUCE(ast::build_labeled($1.identifier(), $3.as()));
         }
     | LOOP
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 LOOP
     : WHILE
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | FORLOOP
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | FOREACH
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 WHILE
     : T_l_while T_l_left_brackets EXPRESSION T_l_right_brackets BLOCKED_SENTENCE
         {
-            $$ = R5(pass_while, $1, $2, $3, $4, $5);
+            $$ = REDUCE(ast::build_while($3.as<ast::AstValueBase>(), $5.as<ast::AstScope>()));
         }
     ;
 
 VAR_DEFINE_WITH_SEMICOLON
     : VAR_DEFINE_LET_SENTENCE T_l_semicolon
         {
-            $$ = R2(pass_direct<0>, $1, $2);
+            $$ = PASS($1);
         }
     ;
 
 FORLOOP
     : T_l_for T_l_left_brackets VAR_DEFINE_WITH_SEMICOLON MAY_EMPTY_EXPRESSION T_l_semicolon MAY_EMPTY_EXPRESSION T_l_right_brackets BLOCKED_SENTENCE
         {
-            $$ = R8(pass_for_defined, $1, $2, $3, $4, $5, $6, $7, $8);
+            $$ = REDUCE(ast::build_for(
+                $3.as<ast::AstVariableDefines>(), $4.maybe<ast::AstValueBase>(),
+                $6.maybe<ast::AstValueBase>(), $8.as<ast::AstScope>()));
         }
     | T_l_for T_l_left_brackets MAY_EMPTY_EXPRESSION T_l_semicolon MAY_EMPTY_EXPRESSION T_l_semicolon MAY_EMPTY_EXPRESSION T_l_right_brackets BLOCKED_SENTENCE
         {
-            $$ = R9(pass_for_expr, $1, $2, $3, $4, $5, $6, $7, $8, $9);
+            $$ = REDUCE(ast::build_for(
+                $3.maybe<ast::AstValueBase>(), $5.maybe<ast::AstValueBase>(),
+                $7.maybe<ast::AstValueBase>(), $9.as<ast::AstScope>()));
         }
     ;
 
 MAY_EMPTY_EXPRESSION
     : EXPRESSION
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     ;
 
 FOREACH
     : T_l_for T_l_left_brackets DECL_ATTRIBUTE T_l_let DEFINE_PATTERN T_l_typemark EXPRESSION T_l_right_brackets BLOCKED_SENTENCE
         {
-            $$ = R9(pass_foreach, $1, $2, $3, $4, $5, $6, $7, $8, $9);
+            $$ = REDUCE(ast::build_foreach(
+                $5.as<ast::AstPatternBase>(), $7.as<ast::AstValueBase>(), $9.as<ast::AstScope>()));
         }
     ;
 
 IF
     : T_l_if T_l_left_brackets EXPRESSION T_l_right_brackets BLOCKED_SENTENCE ELSE
         {
-            $$ = R6(pass_if, $1, $2, $3, $4, $5, $6);
+            $$ = REDUCE(ast::build_if($3.as<ast::AstValueBase>(), $5.as(), $6.maybe()));
         }
     ;
 
 ELSE
     : /* empty */ %prec LOWER_THAN_ELSE
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     | T_l_else BLOCKED_SENTENCE
         {
-            $$ = R2(pass_direct<1>, $1, $2);
+            $$ = PASS($2);
         }
     ;
 
 VAR_DEFINE_LET_SENTENCE
     : DECL_ATTRIBUTE T_l_let VARDEFINES
         {
-            $$ = R3(pass_variable_defines, $1, $2, $3);
+            $$ = REDUCE(ast::build_variable_defines(
+                $1.maybe<ast::AstDeclareAttribue>(), items<ast::AstVariableDefineItem>($3)));
         }
     ;
 
 VARDEFINES
     : VARDEFINE
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstVariableDefineItem>($1));
         }
     | VARDEFINES T_l_comma VARDEFINE
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstVariableDefineItem>($1, $3));
         }
     ;
 
 VARDEFINE
     : DEFINE_PATTERN_MAY_TEMPLATE T_l_assign EXPRESSION
         {
-            $$ = R3(pass_variable_define_item, $1, $2, $3);
+            $$ = REDUCE(ast::build_variable_define(
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 DEFINE_PATTERN_MAY_TEMPLATE
     : DEFINE_PATTERN
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | DEFINE_PATTERN_WITH_TEMPLATE
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 EXPRESSION
     : T_l_do EXPRESSION
         {
-            $$ = R2(pass_do_void_cast, $1, $2);
+            $$ = REDUCE(ast::build_do_as_void($2.as<ast::AstValueBase>()));
         }
     | T_l_mut EXPRESSION
         {
-            $$ = R2(pass_mark_mut, $1, $2);
+            $$ = REDUCE(ast::build_mark_mutable($2.as<ast::AstValueBase>()));
         }
     | T_l_immut EXPRESSION
         {
-            $$ = R2(pass_mark_immut, $1, $2);
+            $$ = REDUCE(ast::build_mark_immutable($2.as<ast::AstValueBase>()));
         }
     | ASSIGNMENT
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | LOGICAL_OR
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | LOGICAL_OR T_l_question EXPRESSION T_l_or EXPRESSION
         {
-            $$ = R5(pass_conditional_expression, $1, $2, $3, $4, $5);
+            $$ = REDUCE(ast::build_conditional(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>(), $5.as<ast::AstValueBase>()));
         }
     | ARGUMENT_EXPAND
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 ASSIGNMENT
     : ASSIGNED_PATTERN T_l_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::ASSIGN, false,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_add_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::ADD_ASSIGN, false,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_sub_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::SUBSTRACT_ASSIGN, false,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_mul_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::MULTIPLY_ASSIGN, false,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_div_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::DIVIDE_ASSIGN, false,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_mod_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::MODULO_ASSIGN, false,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_value_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::ASSIGN, true,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_value_add_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::ADD_ASSIGN, true,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_value_sub_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::SUBSTRACT_ASSIGN, true,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_value_mul_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::MULTIPLY_ASSIGN, true,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_value_div_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::DIVIDE_ASSIGN, true,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     | ASSIGNED_PATTERN T_l_value_mod_assign EXPRESSION
         {
-            $$ = R3(pass_assign_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_assign(
+                ast::AstValueAssign::MODULO_ASSIGN, true,
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 ASSIGNED_PATTERN
     : LEFT
         {
-            $$ = R1(pass_pattern_for_assign, $1);
+            $$ = REDUCE(ast::build_assign_pattern($1.as<ast::AstValueBase>()));
         }
     ;
 
 FACTOR
     : FUNC_DEFINE
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | LEFT
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | T_l_left_brackets EXPRESSION T_l_right_brackets
         {
-            $$ = R3(pass_direct<1>, $1, $2, $3);
+            $$ = PASS($2);
         }
     | UNIT
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | FUNCTION_CALL
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | FACTOR_TYPE_CASTING T_l_bind_monad CALLABLE_LEFT
         {
-            $$ = R3(pass_build_bind_monad, $1, $2, $3);
+            $$ = REDUCE(ast::build_bind_monad(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | FACTOR_TYPE_CASTING T_l_bind_monad CALLABLE_RIGHT_WITH_BRACKET
         {
-            $$ = R3(pass_build_bind_monad, $1, $2, $3);
+            $$ = REDUCE(ast::build_bind_monad(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | FACTOR_TYPE_CASTING T_l_bind_monad FUNC_DEFINE
         {
-            $$ = R3(pass_build_bind_monad, $1, $2, $3);
+            $$ = REDUCE(ast::build_bind_monad(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | FACTOR_TYPE_CASTING T_l_map_monad CALLABLE_LEFT
         {
-            $$ = R3(pass_build_map_monad, $1, $2, $3);
+            $$ = REDUCE(ast::build_map_monad(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | FACTOR_TYPE_CASTING T_l_map_monad CALLABLE_RIGHT_WITH_BRACKET
         {
-            $$ = R3(pass_build_map_monad, $1, $2, $3);
+            $$ = REDUCE(ast::build_map_monad(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | FACTOR_TYPE_CASTING T_l_map_monad FUNC_DEFINE
         {
-            $$ = R3(pass_build_map_monad, $1, $2, $3);
+            $$ = REDUCE(ast::build_map_monad(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 FUNC_DEFINE
     : DECL_ATTRIBUTE T_l_func DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY T_l_left_brackets ARGDEFINE T_l_right_brackets RETURN_TYPE_DECLEAR_MAY_EMPTY WHERE_CONSTRAINT_WITH_SEMICOLON SENTENCE_BLOCK
         {
-            $$ = R9(pass_func_lambda_ml, $1, $2, $3, $4, $5, $6, $7, $8, $9);
+            $$ = REDUCE(ast::build_lambda(
+                maybe_items<ast::AstTemplateParam>($3), ast::parameters(ctx->lex, $5),
+                $7.maybe<ast::AstTypeHolder>(), $8.maybe<ast::AstWhereConstraints>(),
+                $9.as()));
         }
     | T_l_lambda DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY ARGDEFINE T_l_assign RETURN_EXPR_BLOCK_IN_LAMBDA WHERE_DECL_FOR_LAMBDA T_l_semicolon
         {
-            $$ = R7(pass_func_lambda, $1, $2, $3, $4, $5, $6, $7);
+            $$ = REDUCE(ast::build_expression_lambda(
+                maybe_items<ast::AstTemplateParam>($2), ast::parameters(ctx->lex, $3),
+                $5.as<ast::AstScope>(), $6.maybe<ast::AstVariableDefines>()));
         }
     ;
 
 WHERE_DECL_FOR_LAMBDA
     : /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     | T_l_where VARDEFINES
         {
-            $$ = R2(pass_reverse_vardef, $1, $2);
+            $$ = REDUCE(ast::build_reversed_variable_defines(
+                items<ast::AstVariableDefineItem>($2)));
         }
     ;
 
 RETURN_EXPR_BLOCK_IN_LAMBDA
     : RETURN_EXPR_IN_LAMBDA
         {
-            $$ = R1(pass_sentence_block<0>, $1);
+            $$ = REDUCE(ast::as_block($1.as()));
         }
     ;
 
 RETURN_EXPR_IN_LAMBDA
     : EXPRESSION
         {
-            $$ = R1(pass_return_lambda, $1);
+            $$ = REDUCE(ast::build_return($1.as<ast::AstValueBase>()));
         }
     ;
 
 RETURN_TYPE_DECLEAR_MAY_EMPTY
     : /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     | RETURN_TYPE_DECLEAR
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 RETURN_TYPE_DECLEAR
     : T_l_function_result TYPE
         {
-            $$ = R2(pass_direct_keep_source_location<1>, $1, $2);
+            $$ = KEEP($2);
         }
     ;
 
 TYPE_DECLEAR
     : T_l_typemark TYPE
         {
-            $$ = R2(pass_direct_keep_source_location<1>, $1, $2);
+            $$ = KEEP($2);
         }
     ;
 
 TYPE
     : ORIGIN_TYPE
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | T_l_mut ORIGIN_TYPE
         {
-            $$ = R2(pass_type_mutable, $1, $2);
+            $$ = REDUCE(ast::mark_mutable_type($2.as<ast::AstTypeHolder>()));
         }
     | T_l_immut ORIGIN_TYPE
         {
-            $$ = R2(pass_type_immutable, $1, $2);
+            $$ = REDUCE(ast::mark_immutable_type($2.as<ast::AstTypeHolder>()));
         }
     ;
 
 ORIGIN_TYPE
     : AST_TOKEN_NIL
         {
-            $$ = R1(pass_type_nil, $1);
+            $$ = REDUCE(ast::build_type_from_name($1.as<ast::AstIdentifier>()));
         }
     | TUPLE_TYPE_LIST T_l_function_result TYPE
         {
-            $$ = R3(pass_type_func, $1, $2, $3);
+            $$ = REDUCE(ast::build_function_type(
+                ctx->lex, $1.as<ast::AstList>(), $3.as<ast::AstTypeHolder>()));
         }
     | T_l_struct T_l_left_curly_braces STRUCT_MEMBER_DEFINES T_l_right_curly_braces
         {
-            $$ = R4(pass_type_struct, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_struct_type(
+                ctx->lex, items<ast::AstStructFieldDefine>($3)));
         }
     | STRUCTABLE_TYPE
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | TUPLE_TYPE_LIST
         {
-            $$ = R1(pass_type_tuple, $1);
+            $$ = REDUCE(ast::build_tuple_type(ctx->lex, $1.as<ast::AstList>()));
         }
     ;
 
 STRUCT_MEMBER_DEFINES
     : /* empty */
         {
-            $$ = R0(pass_create_list<0>);
+            $$ = REDUCE(empty_list());
         }
     | STRUCT_MEMBERS_LIST COMMA_MAY_EMPTY
         {
-            $$ = R2(pass_direct<0>, $1, $2);
+            $$ = PASS($1);
         }
     ;
 
 STRUCT_MEMBERS_LIST
     : STRUCT_MEMBER_PAIR
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstStructFieldDefine>($1));
         }
     | STRUCT_MEMBERS_LIST T_l_comma STRUCT_MEMBER_PAIR
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstStructFieldDefine>($1, $3));
         }
     ;
 
 STRUCT_MEMBER_PAIR
     : ACCESS_MODIFIER_MAY_EMPTY IDENTIFIER TYPE_DECLEAR
         {
-            $$ = R3(pass_type_struct_field, $1, $2, $3);
+            $$ = REDUCE(ast::build_struct_field(
+                ast::access_modifier($1), $2.identifier(), $3.as<ast::AstTypeHolder>()));
         }
     ;
 
 ACCESS_MODIFIER_MAY_EMPTY
     : ACCESS_MODIFIER
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     ;
 
 STRUCTABLE_TYPE
     : SCOPED_IDENTIFIER_FOR_TYPE
         {
-            $$ = R1(pass_type_from_identifier, $1);
+            $$ = REDUCE(ast::build_type_from_name($1.as<ast::AstIdentifier>()));
         }
     | TYPEOF
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | UNDERLYING
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 STRUCTABLE_TYPE_FOR_CONSTRUCT
     : SCOPED_IDENTIFIER_FOR_VAL
         {
-            $$ = R1(pass_type_from_identifier, $1);
+            $$ = REDUCE(ast::build_type_from_name($1.as<ast::AstIdentifier>()));
         }
     | TYPEOF
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | UNDERLYING
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 TYPEOF
     : T_l_typeof T_l_left_brackets EXPRESSION T_l_right_brackets
         {
-            $$ = R4(pass_typeof, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_typeof_type($3.as<ast::AstValueBase>()));
         }
     | T_l_typeof T_l_template_using_begin TYPE T_l_larg
         {
-            $$ = R4(pass_direct<2>, $1, $2, $3, $4);
+            $$ = PASS($3);
         }
     | T_l_typeof T_l_less TYPE T_l_larg
         {
-            $$ = R4(pass_direct<2>, $1, $2, $3, $4);
+            $$ = PASS($3);
         }
     ;
 
 UNDERLYING
     : T_l_raw TYPE
         {
-            $$ = R2(pass_underlying, $1, $2);
+            $$ = REDUCE(ast::build_underlying_type($2.as<ast::AstTypeHolder>()));
         }
     ;
 
 TUPLE_TYPE_LIST
     : T_l_left_brackets TUPLE_TYPE_LIST_ITEMS_MAY_EMPTY T_l_right_brackets
         {
-            $$ = R3(pass_direct<1>, $1, $2, $3);
+            $$ = PASS($2);
         }
     ;
 
 TUPLE_TYPE_LIST_ITEMS_MAY_EMPTY
     : TUPLE_TYPE_LIST_ITEMS
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | VARIADIC_MAY_EMPTY
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstToken>($1));
         }
     ;
 
 TUPLE_TYPE_LIST_ITEMS
     : TYPE
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstBase>($1));
         }
     | TUPLE_TYPE_LIST_ITEMS T_l_comma TYPE
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstBase>($1, $3));
         }
     | TUPLE_TYPE_LIST_ITEMS T_l_comma VARIADIC_MAY_EMPTY
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstBase>($1, $3));
         }
     ;
 
 VARIADIC_MAY_EMPTY
     : T_l_variadic_sign
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::variadic_marker());
         }
     | /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     ;
 
 ARGDEFINE
     : /* empty */
         {
-            $$ = R0(pass_create_list<0>);
+            $$ = REDUCE(empty_list());
         }
     | ARGDEFINE_VAR_ITEM
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstBase>($1));
         }
     | ARGDEFINE T_l_comma ARGDEFINE_VAR_ITEM
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstBase>($1, $3));
         }
     ;
 
 ARGDEFINE_VAR_ITEM
     : DEFINE_PATTERN TYPE_DECL_MAY_EMPTY
         {
-            $$ = R2(pass_func_argument, $1, $2);
+            $$ = REDUCE(ast::build_parameter(
+                $1.as<ast::AstPatternBase>(), $2.maybe<ast::AstTypeHolder>()));
         }
     | T_l_variadic_sign
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::variadic_marker());
         }
     ;
 
 TYPE_DECL_MAY_EMPTY
     : TYPE_DECLEAR
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     ;
 
 LOGICAL_OR
     : LOGICAL_AND
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | LOGICAL_OR T_l_lor LOGICAL_AND
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::LOGICAL_OR,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 LOGICAL_AND
     : EQUATION
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | LOGICAL_AND T_l_land EQUATION
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::LOGICAL_AND,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 EQUATION
     : RELATION
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | EQUATION T_l_equal RELATION
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::EQUAL,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | EQUATION T_l_not_equal RELATION
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::NOT_EQUAL,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 RELATION
     : SUMMATION
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | RELATION T_l_larg SUMMATION
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::GREATER,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | RELATION T_l_less SUMMATION
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::LESS,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | RELATION T_l_less_or_equal SUMMATION
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::LESS_EQUAL,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | RELATION T_l_larg_or_equal SUMMATION
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::GREATER_EQUAL,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 SUMMATION
     : MULTIPLICATION
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | SUMMATION T_l_add MULTIPLICATION
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::ADD,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | SUMMATION T_l_sub MULTIPLICATION
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::SUBSTRACT,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 MULTIPLICATION
     : SINGLE_VALUE
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | MULTIPLICATION T_l_mul SINGLE_VALUE
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::MULTIPLY,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | MULTIPLICATION T_l_div SINGLE_VALUE
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::DIVIDE,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | MULTIPLICATION T_l_mod SINGLE_VALUE
         {
-            $$ = R3(pass_binary_operation, $1, $2, $3);
+            $$ = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::MODULO,
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 SINGLE_VALUE
     : UNARIED_FACTOR
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 UNARIED_FACTOR
     : FACTOR_TYPE_CASTING
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | T_l_sub UNARIED_FACTOR
         {
-            $$ = R2(pass_unary_operation, $1, $2);
+            $$ = REDUCE(ast::build_unary_operator(
+                ast::AstValueUnaryOperator::NEGATIVE, $2.as<ast::AstValueBase>()));
         }
     | T_l_lnot UNARIED_FACTOR
         {
-            $$ = R2(pass_unary_operation, $1, $2);
+            $$ = REDUCE(ast::build_unary_operator(
+                ast::AstValueUnaryOperator::LOGICAL_NOT, $2.as<ast::AstValueBase>()));
         }
     | INV_FUNCTION_CALL
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 FACTOR_TYPE_CASTING
     : FACTOR_TYPE_CASTING AS_TYPE
         {
-            $$ = R2(pass_cast_type, $1, $2);
+            $$ = REDUCE(ast::build_type_cast(
+                $1.as<ast::AstValueBase>(), $2.as<ast::AstTypeHolder>()));
         }
     | FACTOR_TYPE_CASTING IS_TYPE
         {
-            $$ = R2(pass_check_type_is, $1, $2);
+            $$ = REDUCE(ast::build_type_check_is(
+                $1.as<ast::AstValueBase>(), $2.as<ast::AstTypeHolder>()));
         }
     | FACTOR_TYPE_CASTING TYPE_DECLEAR
         {
-            $$ = R2(pass_check_type_assert, $1, $2);
+            $$ = REDUCE(ast::build_type_check_assert(
+                $1.as<ast::AstValueBase>(), $2.as<ast::AstTypeHolder>()));
         }
     | FACTOR
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 AS_TYPE
     : T_l_as TYPE
         {
-            $$ = R2(pass_direct_keep_source_location<1>, $1, $2);
+            $$ = KEEP($2);
         }
     ;
 
 IS_TYPE
     : T_l_is TYPE
         {
-            $$ = R2(pass_direct_keep_source_location<1>, $1, $2);
+            $$ = KEEP($2);
         }
     ;
 
 ARGUMENT_EXPAND
     : FACTOR_TYPE_CASTING T_l_variadic_sign
         {
-            $$ = R2(pass_expand_arguments, $1, $2);
+            $$ = REDUCE(ast::build_unpack($1.as<ast::AstValueBase>()));
         }
     ;
 
 UNIT
     : T_l_variadic_sign
         {
-            $$ = R1(pass_variadic_arguments_pack, $1);
+            $$ = REDUCE(ast::build_variadic_pack());
         }
     | T_l_literal_integer
         {
-            $$ = R1(pass_literal, $1);
+            $$ = REDUCE(ast::build_integer_literal($1.text()));
         }
     | T_l_literal_real
         {
-            $$ = R1(pass_literal, $1);
+            $$ = REDUCE(ast::build_real_literal($1.text()));
         }
     | T_l_literal_string
         {
-            $$ = R1(pass_literal, $1);
+            $$ = REDUCE(ast::build_string_literal($1.text()));
         }
     | T_l_literal_raw_string
         {
-            $$ = R1(pass_literal, $1);
+            $$ = REDUCE(ast::build_string_literal($1.text()));
         }
     | LITERAL_CHAR
         {
-            $$ = R1(pass_literal_char, $1);
+            $$ = PASS($1);
         }
     | T_l_literal_handle
         {
-            $$ = R1(pass_literal, $1);
+            $$ = REDUCE(ast::build_handle_literal($1.text()));
         }
     | T_l_nil
         {
-            $$ = R1(pass_literal, $1);
+            $$ = REDUCE(ast::build_nil_literal());
         }
     | T_l_true
         {
-            $$ = R1(pass_literal, $1);
+            $$ = REDUCE(ast::build_bool_literal(true));
         }
     | T_l_false
         {
-            $$ = R1(pass_literal, $1);
+            $$ = REDUCE(ast::build_bool_literal(false));
         }
     | T_l_typeid T_l_template_using_begin TYPE T_l_larg
         {
-            $$ = R4(pass_typeid, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_typeid_type($3.as<ast::AstTypeHolder>()));
         }
     | T_l_typeid T_l_less TYPE T_l_larg
         {
-            $$ = R4(pass_typeid, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_typeid_type($3.as<ast::AstTypeHolder>()));
         }
     | T_l_typeid T_l_left_brackets EXPRESSION T_l_right_brackets
         {
-            $$ = R4(pass_typeid_with_expr, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_typeid_expression($3.as<ast::AstValueBase>()));
         }
     | FORMAT_STRING
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | CONSTANT_MAP
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | CONSTANT_ARRAY
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | CONSTANT_TUPLE
         {
-            $$ = R1(pass_tuple_instance, $1);
+            $$ = REDUCE(ast::build_tuple_literal(items<ast::AstValueBase>($1)));
         }
     | STRUCT_INSTANCE_BEGIN T_l_left_curly_braces STRUCT_MEMBER_INITS T_l_right_curly_braces
         {
-            $$ = R4(pass_struct_instance, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_struct_literal(
+                ctx->lex, $1.maybe<ast::AstTypeHolder>(),
+                items<ast::AstStructFieldValuePair>($3)));
         }
     ;
 
 LITERAL_CHAR
     : T_l_literal_char
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_char_literal($1.text()));
         }
     ;
 
 FORMAT_STRING
     : LITERAL_FORMAT_STRING_BEGIN FORMAT_STRING_LIST LITERAL_FORMAT_STRING_END
         {
-            $$ = R3(pass_format_finish, $1, $2, $3);
+            $$ = REDUCE(ast::build_format_string(
+                $1.as<ast::AstValueLiteral>(), $2.as<ast::AstValueBase>(), $3.as<ast::AstValueLiteral>()));
         }
     ;
 
 FORMAT_STRING_LIST
     : EXPRESSION
         {
-            $$ = R1(pass_format_cast_string, $1);
+            $$ = REDUCE(ast::build_format_cast($1.as<ast::AstValueBase>()));
         }
     | FORMAT_STRING_LIST LITERAL_FORMAT_STRING EXPRESSION
         {
-            $$ = R3(pass_format_connect, $1, $2, $3);
+            $$ = REDUCE(ast::build_format_concat(
+                $1.as<ast::AstValueBase>(), $2.as<ast::AstValueLiteral>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 LITERAL_FORMAT_STRING_BEGIN
     : T_l_format_string_begin
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_string_literal($1.text()));
         }
     ;
 
 LITERAL_FORMAT_STRING
     : T_l_format_string
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_string_literal($1.text()));
         }
     ;
 
 LITERAL_FORMAT_STRING_END
     : T_l_format_string_end
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_string_literal($1.text()));
         }
     ;
 
 CONSTANT_ARRAY
     : T_l_index_begin CONSTANT_ARRAY_ITEMS T_l_index_end
         {
-            $$ = R3(pass_array_instance, $1, $2, $3);
+            $$ = REDUCE(ast::build_array_literal(items<ast::AstValueBase>($2), false));
         }
     | T_l_index_begin CONSTANT_ARRAY_ITEMS T_l_index_end T_l_mut
         {
-            $$ = R4(pass_vec_instance, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_array_literal(items<ast::AstValueBase>($2), true));
         }
     ;
 
 CONSTANT_ARRAY_ITEMS
     : COMMA_EXPR
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 CONSTANT_TUPLE
     : T_l_left_brackets COMMA_MAY_EMPTY T_l_right_brackets
         {
-            $$ = R3(pass_create_list<1>, $1, $2, $3);
+            $$ = REDUCE(list_of<ast::AstValueBase>($2));
         }
     | T_l_left_brackets EXPRESSION T_l_comma COMMA_EXPR T_l_right_brackets
         {
-            $$ = R5(A_APPEND_1_3, $1, $2, $3, $4, $5);
+            $$ = REDUCE(prepended<ast::AstValueBase>($2, $4));
         }
     ;
 
 CONSTANT_MAP
     : T_l_left_curly_braces CONSTANT_MAP_PAIRS T_l_right_curly_braces
         {
-            $$ = R3(pass_dict_instance, $1, $2, $3);
+            $$ = REDUCE(ast::build_map_literal(items<ast::AstKeyValuePair>($2), false));
         }
     | T_l_left_curly_braces CONSTANT_MAP_PAIRS T_l_right_curly_braces T_l_mut
         {
-            $$ = R4(pass_map_instance, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_map_literal(items<ast::AstKeyValuePair>($2), true));
         }
     ;
 
 CONSTANT_MAP_PAIRS
     : CONSTANT_MAP_PAIR
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstKeyValuePair>($1));
         }
     | CONSTANT_MAP_PAIRS T_l_comma CONSTANT_MAP_PAIR
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstKeyValuePair>($1, $3));
         }
     ;
 
 CONSTANT_MAP_PAIR
     : /* empty */ %prec LOWER_THAN_RIGHT_CURLY
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     | CONSTANT_ARRAY T_l_assign EXPRESSION
         {
-            $$ = R3(pass_dict_field_init_pair, $1, $2, $3);
+            $$ = REDUCE(ast::build_key_value(
+                ctx->lex, $1.as<ast::AstValueArrayOrVec>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 CALLABLE_LEFT
     : SCOPED_IDENTIFIER_FOR_VAL
         {
-            $$ = R1(pass_variable, $1);
+            $$ = REDUCE(ast::build_variable($1.as<ast::AstIdentifier>()));
         }
     ;
 
 CALLABLE_RIGHT_WITH_BRACKET
     : T_l_left_brackets EXPRESSION T_l_right_brackets
         {
-            $$ = R3(pass_direct<1>, $1, $2, $3);
+            $$ = PASS($2);
         }
     ;
 
 SCOPED_IDENTIFIER_FOR_VAL
     : SCOPED_LIST_TYPEOF MAY_EMPTY_LEFT_TEMPLATE_ITEM
         {
-            $$ = R2(pass_build_identifier_typeof, $1, $2);
+            $$ = REDUCE(ast::build_type_scoped_identifier(
+                ast::type_scoped_path_of($1),
+                maybe_items<ast::AstTemplateArgument>($2)));
         }
     | SCOPED_LIST_NORMAL MAY_EMPTY_LEFT_TEMPLATE_ITEM
         {
-            $$ = R2(pass_build_identifier_normal, $1, $2);
+            $$ = REDUCE(ast::build_scoped_identifier(
+                ast::names($1), false, maybe_items<ast::AstTemplateArgument>($2)));
         }
     | SCOPED_LIST_GLOBAL MAY_EMPTY_LEFT_TEMPLATE_ITEM
         {
-            $$ = R2(pass_build_identifier_global, $1, $2);
+            $$ = REDUCE(ast::build_scoped_identifier(
+                ast::names($1), true, maybe_items<ast::AstTemplateArgument>($2)));
         }
     ;
 
 SCOPED_IDENTIFIER_FOR_TYPE
     : SCOPED_LIST_TYPEOF MAY_EMPTY_TEMPLATE_ITEM
         {
-            $$ = R2(pass_build_identifier_typeof, $1, $2);
+            $$ = REDUCE(ast::build_type_scoped_identifier(
+                ast::type_scoped_path_of($1),
+                maybe_items<ast::AstTemplateArgument>($2)));
         }
     | SCOPED_LIST_NORMAL MAY_EMPTY_TEMPLATE_ITEM
         {
-            $$ = R2(pass_build_identifier_normal, $1, $2);
+            $$ = REDUCE(ast::build_scoped_identifier(
+                ast::names($1), false, maybe_items<ast::AstTemplateArgument>($2)));
         }
     | SCOPED_LIST_GLOBAL MAY_EMPTY_TEMPLATE_ITEM
         {
-            $$ = R2(pass_build_identifier_global, $1, $2);
+            $$ = REDUCE(ast::build_scoped_identifier(
+                ast::names($1), true, maybe_items<ast::AstTemplateArgument>($2)));
         }
     ;
 
 SCOPED_LIST_TYPEOF
     : TYPEOF SCOPING_LIST
         {
-            $$ = R2(A_APPEND_0_1, $1, $2);
+            $$ = REDUCE(prepended<ast::AstBase>($1, $2));
         }
     ;
 
 SCOPED_LIST_NORMAL
     : AST_TOKEN_IDENTIFER SCOPING_LIST
         {
-            $$ = R2(A_APPEND_0_1, $1, $2);
+            $$ = REDUCE(prepended<ast::AstToken>($1, $2));
         }
     | AST_TOKEN_IDENTIFER
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstToken>($1));
         }
     ;
 
 SCOPED_LIST_GLOBAL
     : SCOPING_LIST
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 SCOPING_LIST
     : T_l_scopeing AST_TOKEN_IDENTIFER
         {
-            $$ = R2(pass_create_list<1>, $1, $2);
+            $$ = REDUCE(list_of<ast::AstToken>($2));
         }
     | T_l_scopeing AST_TOKEN_IDENTIFER SCOPING_LIST
         {
-            $$ = R3(A_APPEND_1_2, $1, $2, $3);
+            $$ = REDUCE(prepended<ast::AstToken>($2, $3));
         }
     ;
 
 LEFT
     : CALLABLE_LEFT
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | FACTOR_TYPE_CASTING T_l_index_begin EXPRESSION T_l_index_end
         {
-            $$ = R4(pass_index_operation_regular, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_index(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | FACTOR_TYPE_CASTING T_l_index_point INDEX_POINT_TARGET
         {
-            $$ = R3(pass_index_operation_member, $1, $2, $3);
+            $$ = REDUCE(ast::build_index(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 INDEX_POINT_TARGET
     : IDENTIFIER
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_string_literal($1.text()));
         }
     | T_l_literal_integer
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_integer_literal($1.text()));
         }
     ;
 
 DIRECT_CALLABLE_TARGET
     : CALLABLE_LEFT
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | CALLABLE_RIGHT_WITH_BRACKET
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | FUNC_DEFINE
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 DIRECT_CALL_FIRST_ARG
     : FACTOR_TYPE_CASTING
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | ARGUMENT_EXPAND
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 ARGUMENT_LISTS
     : T_l_left_brackets COMMA_EXPR T_l_right_brackets
         {
-            $$ = R3(pass_direct<1>, $1, $2, $3);
+            $$ = PASS($2);
         }
     ;
 
 ARGUMENT_LISTS_MAY_EMPTY
     : ARGUMENT_LISTS
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | /* empty */ %prec LOWER_THAN_LEFT_BRACKETS
         {
-            $$ = R0(pass_create_list<0>);
+            $$ = REDUCE(empty_list());
         }
     ;
 
 FUNCTION_CALL
     : FACTOR ARGUMENT_LISTS
         {
-            $$ = R2(pass_normal_function_call, $1, $2);
+            $$ = REDUCE(ast::build_function_call(
+                $1.as<ast::AstValueBase>(), items<ast::AstValueBase>($2)));
         }
     | DIRECT_CALLABLE_VALUE ARGUMENT_LISTS_MAY_EMPTY
         {
-            $$ = R2(pass_directly_function_call_append_arguments, $1, $2);
+            $$ = REDUCE(ast::append_call_arguments(
+                $1.as<ast::AstValueFunctionCall>(), items<ast::AstValueBase>($2)));
         }
     ;
 
 DIRECT_CALLABLE_VALUE
     : DIRECT_CALL_FIRST_ARG T_l_direct DIRECT_CALLABLE_TARGET
         {
-            $$ = R3(pass_directly_function_call, $1, $2, $3);
+            $$ = REDUCE(ast::build_direct_call(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 INV_DIRECT_CALL_FIRST_ARG
     : SINGLE_VALUE
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | ARGUMENT_EXPAND
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 INV_FUNCTION_CALL
     : FUNCTION_CALL T_l_inv_direct INV_DIRECT_CALL_FIRST_ARG
         {
-            $$ = R3(pass_inverse_function_call, $1, $2, $3);
+            $$ = REDUCE(ast::build_inverse_call(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     | DIRECT_CALLABLE_TARGET T_l_inv_direct INV_DIRECT_CALL_FIRST_ARG
         {
-            $$ = R3(pass_inverse_function_call, $1, $2, $3);
+            $$ = REDUCE(ast::build_inverse_call(
+                $1.as<ast::AstValueBase>(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 COMMA_EXPR
     : COMMA_EXPR_ITEMS COMMA_MAY_EMPTY
         {
-            $$ = R2(pass_direct<0>, $1, $2);
+            $$ = PASS($1);
         }
     | COMMA_MAY_EMPTY
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstValueBase>($1));
         }
     ;
 
 COMMA_EXPR_ITEMS
     : EXPRESSION
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstValueBase>($1));
         }
     | COMMA_EXPR_ITEMS T_l_comma EXPRESSION
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstValueBase>($1, $3));
         }
     ;
 
 COMMA_MAY_EMPTY
     : T_l_comma
         {
-            $$ = R1(pass_empty, $1);
+            $$ = ABSENT;
         }
     | /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     ;
 
 MAY_EMPTY_TEMPLATE_ITEM
     : TYPE_TEMPLATE_ITEM
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | /* empty */ %prec LOWER_THAN_LESS
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     ;
 
 MAY_EMPTY_LEFT_TEMPLATE_ITEM
     : /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     | LEFT_TEMPLATE_ITEM
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 LEFT_TEMPLATE_ITEM
     : T_l_template_using_begin TEMPLATE_ARGUMENT_LIST T_l_larg
         {
-            $$ = R3(pass_direct<1>, $1, $2, $3);
+            $$ = KEEP($2);
         }
     ;
 
 TYPE_TEMPLATE_ITEM
     : T_l_less TEMPLATE_ARGUMENT_LIST T_l_larg
         {
-            $$ = R3(pass_direct<1>, $1, $2, $3);
+            $$ = KEEP($2);
         }
     | LEFT_TEMPLATE_ITEM
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 TEMPLATE_ARGUMENT_LIST
     : TEMPLATE_ARGUMENT_ITEM
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstTemplateArgument>($1));
         }
     | TEMPLATE_ARGUMENT_LIST T_l_comma TEMPLATE_ARGUMENT_ITEM
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstTemplateArgument>($1, $3));
         }
     ;
 
 TEMPLATE_ARGUMENT_ITEM
     : TYPE
         {
-            $$ = R1(pass_create_template_argument, $1);
+            $$ = REDUCE(ast::build_type_template_argument($1.as<ast::AstTypeHolder>()));
         }
     | T_l_left_curly_braces EXPRESSION T_l_right_curly_braces
         {
-            $$ = R3(pass_create_template_argument, $1, $2, $3);
+            $$ = REDUCE(ast::build_value_template_argument($2.as<ast::AstValueBase>()));
         }
     ;
 
 DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY
     : /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     | DEFINE_TEMPLATE_PARAM_ITEM
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 DEFINE_TEMPLATE_PARAM_ITEM
     : T_l_less DEFINE_TEMPLATE_PARAM_LIST T_l_larg
         {
-            $$ = R3(pass_direct<1>, $1, $2, $3);
+            $$ = KEEP($2);
         }
     ;
 
 DEFINE_TEMPLATE_PARAM_LIST
     : DEFINE_TEMPLATE_PARAM
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstTemplateParam>($1));
         }
     | DEFINE_TEMPLATE_PARAM_LIST T_l_comma DEFINE_TEMPLATE_PARAM
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstTemplateParam>($1, $3));
         }
     ;
 
 DEFINE_TEMPLATE_PARAM
     : IDENTIFIER
         {
-            $$ = R1(pass_create_template_param, $1);
+            $$ = REDUCE(ast::build_template_param($1.identifier(), std::nullopt));
         }
     | IDENTIFIER T_l_typemark TYPE
         {
-            $$ = R3(pass_create_template_param, $1, $2, $3);
+            $$ = REDUCE(ast::build_template_param(
+                $1.identifier(), $3.as<ast::AstTypeHolder>()));
         }
     ;
 
 DECL_UNION
     : DECL_ATTRIBUTE T_l_union ACCESS_MODIFIER_MAY_EMPTY AST_TOKEN_IDENTIFER DEFINE_TEMPLATE_PARAM_ITEM_MAY_EMPTY T_l_left_curly_braces UNION_ITEMS T_l_right_curly_braces
         {
-            $$ = R8(pass_union_declare, $1, $2, $3, $4, $5, $6, $7, $8);
+            $$ = REDUCE(ast::build_union_declare(
+                $1.maybe<ast::AstDeclareAttribue>(), ast::access_modifier($3),
+                $4.as<ast::AstToken>(), maybe_items<ast::AstTemplateParam>($5),
+                items<ast::AstUnionItem>($7)));
         }
     ;
 
 UNION_ITEMS
     : UNION_ITEM_LIST COMMA_MAY_EMPTY
         {
-            $$ = R2(pass_direct<0>, $1, $2);
+            $$ = PASS($1);
         }
     ;
 
 UNION_ITEM_LIST
     : UNION_ITEM
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstUnionItem>($1));
         }
     | UNION_ITEM_LIST T_l_comma UNION_ITEM
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstUnionItem>($1, $3));
         }
     ;
 
 UNION_ITEM
     : ACCESS_MODIFIER_MAY_EMPTY IDENTIFIER
         {
-            $$ = R2(pass_union_item, $1, $2);
+            $$ = REDUCE(ast::build_union_item(
+                ast::access_modifier($1), $2.identifier(), std::nullopt));
         }
     | ACCESS_MODIFIER_MAY_EMPTY IDENTIFIER T_l_left_brackets TYPE T_l_right_brackets
         {
-            $$ = R5(pass_union_item_constructor, $1, $2, $3, $4, $5);
+            $$ = REDUCE(ast::build_union_item(
+                ast::access_modifier($1), $2.identifier(), $4.as<ast::AstTypeHolder>()));
         }
     ;
 
 MATCH_BLOCK
     : T_l_match T_l_left_brackets EXPRESSION T_l_right_brackets T_l_left_curly_braces MATCH_CASES T_l_right_curly_braces
         {
-            $$ = R7(pass_match, $1, $2, $3, $4, $5, $6, $7);
+            $$ = REDUCE(ast::build_match(
+                $3.as<ast::AstValueBase>(), items<ast::AstMatchCase>($6)));
         }
     ;
 
 MATCH_CASES
     : MATCH_CASE
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstMatchCase>($1));
         }
     | MATCH_CASES MATCH_CASE
         {
-            $$ = R2(A_APPEND_1_0, $1, $2);
+            $$ = REDUCE(appended<ast::AstMatchCase>($1, $2));
         }
     ;
 
 MATCH_CASE
     : PATTERN_UNION_CASE T_l_question BLOCKED_SENTENCE
         {
-            $$ = R3(pass_match_union_case, $1, $2, $3);
+            $$ = REDUCE(ast::build_match_case(
+                $1.as<ast::AstPatternBase>(), $3.as<ast::AstScope>()));
         }
     ;
 
 PATTERN_UNION_CASE
     : IDENTIFIER
         {
-            $$ = R1(pass_union_pattern_identifier_or_takeplace, $1);
+            $$ = REDUCE(ast::build_union_pattern($1.identifier(), std::nullopt));
         }
     | IDENTIFIER T_l_left_brackets DEFINE_PATTERN T_l_right_brackets
         {
-            $$ = R4(pass_union_pattern_contain_element, $1, $2, $3, $4);
+            $$ = REDUCE(ast::build_union_pattern(
+                $1.identifier(), $3.as<ast::AstPatternBase>()));
         }
     ;
 
 STRUCT_INSTANCE_BEGIN
     : STRUCTABLE_TYPE_FOR_CONSTRUCT
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     | T_l_struct
         {
-            $$ = R1(pass_empty, $1);
+            $$ = ABSENT;
         }
     ;
 
 STRUCT_MEMBER_INITS
     : STRUCT_MEMBER_INITS_EMPTY
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(empty_list());
         }
     | STRUCT_MEMBERS_INIT_LIST COMMA_MAY_EMPTY
         {
-            $$ = R2(pass_direct<0>, $1, $2);
+            $$ = PASS($1);
         }
     ;
 
 STRUCT_MEMBER_INITS_EMPTY
     : /* empty */
         {
-            $$ = R0(pass_empty);
+            $$ = ABSENT;
         }
     | T_l_comma
         {
-            $$ = R1(pass_empty, $1);
+            $$ = ABSENT;
         }
     ;
 
 STRUCT_MEMBERS_INIT_LIST
     : STRUCT_MEMBER_INIT_ITEM
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstStructFieldValuePair>($1));
         }
     | STRUCT_MEMBERS_INIT_LIST T_l_comma STRUCT_MEMBER_INIT_ITEM
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstStructFieldValuePair>($1, $3));
         }
     ;
 
 STRUCT_MEMBER_INIT_ITEM
     : IDENTIFIER T_l_assign EXPRESSION
         {
-            $$ = R3(pass_struct_member_init_pair, $1, $2, $3);
+            $$ = REDUCE(ast::build_field_value($1.identifier(), $3.as<ast::AstValueBase>()));
         }
     ;
 
 DEFINE_PATTERN
     : IDENTIFIER
         {
-            $$ = R1(pass_pattern_identifier_or_takepace, $1);
+            $$ = REDUCE(ast::build_single_pattern(false, $1.identifier(), std::nullopt));
         }
     | T_l_mut IDENTIFIER
         {
-            $$ = R2(pass_pattern_mut_identifier_or_takepace, $1, $2);
+            $$ = REDUCE(ast::build_single_pattern(true, $2.identifier(), std::nullopt));
         }
     | T_l_left_brackets DEFINE_PATTERN_LIST T_l_right_brackets
         {
-            $$ = R3(pass_pattern_tuple, $1, $2, $3);
+            $$ = REDUCE(ast::build_tuple_pattern(items<ast::AstPatternBase>($2)));
         }
     | T_l_left_brackets COMMA_MAY_EMPTY T_l_right_brackets
         {
-            $$ = R3(pass_pattern_tuple, $1, $2, $3);
+            $$ = REDUCE(ast::build_tuple_pattern({}));
         }
     ;
 
 DEFINE_PATTERN_WITH_TEMPLATE
     : IDENTIFIER DEFINE_TEMPLATE_PARAM_ITEM
         {
-            $$ = R2(pass_pattern_identifier_or_takepace_with_template, $1, $2);
+            $$ = REDUCE(ast::build_single_pattern(
+                false, $1.identifier(), items<ast::AstTemplateParam>($2)));
         }
     | T_l_mut IDENTIFIER DEFINE_TEMPLATE_PARAM_ITEM
         {
-            $$ = R3(pass_pattern_mut_identifier_or_takepace_with_template, $1, $2, $3);
+            $$ = REDUCE(ast::build_single_pattern(
+                true, $2.identifier(), items<ast::AstTemplateParam>($3)));
         }
     ;
 
 DEFINE_PATTERN_LIST
     : DEFINE_PATTERN_ITEMS COMMA_MAY_EMPTY
         {
-            $$ = R2(pass_direct<0>, $1, $2);
+            $$ = PASS($1);
         }
     ;
 
 DEFINE_PATTERN_ITEMS
     : DEFINE_PATTERN
         {
-            $$ = R1(pass_create_list<0>, $1);
+            $$ = REDUCE(list_of<ast::AstPatternBase>($1));
         }
     | DEFINE_PATTERN_ITEMS T_l_comma DEFINE_PATTERN
         {
-            $$ = R3(A_APPEND_2_0, $1, $2, $3);
+            $$ = REDUCE(appended<ast::AstPatternBase>($1, $3));
         }
     ;
 
 AST_TOKEN_IDENTIFER
     : IDENTIFIER
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::written_name($1.identifier()));
         }
     ;
 
 AST_TOKEN_NIL
     : T_l_nil
         {
-            $$ = R1(pass_token, $1);
+            $$ = REDUCE(ast::build_nil_identifier());
         }
     ;
 
 IDENTIFIER
     : T_l_identifier
         {
-            $$ = R1(pass_direct<0>, $1);
+            $$ = PASS($1);
         }
     ;
 
 USELESS_TOKEN
     : T_l_double_index_point
         {
-            $$ = R1(pass_useless_token, $1);
+            $$ = REDUCE(::wo::parser::reject_token(ctx->lex, $1.text()));
         }
     | T_l_unknown_token
         {
-            $$ = R1(pass_useless_token, $1);
+            $$ = REDUCE(::wo::parser::reject_token(ctx->lex, $1.text()));
         }
     | T_l_macro
         {
-            $$ = R1(pass_token, $1);
+            $$ = ABSENT;
 
             ctx->lex.record_diagnose(
                 ::wo::lexer::msglevel_t::error,

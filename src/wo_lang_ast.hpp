@@ -129,8 +129,6 @@ namespace wo
             std::optional<accessc_attrib>   m_access;
             std::optional<external_attrib>  m_external;
 
-            bool modify_attrib(lexer& lex, AstToken* attrib_token);
-
             AstDeclareAttribue();
             AstDeclareAttribue(const AstDeclareAttribue&);
             virtual AstBase* make_dup(std::optional<AstBase*> exist_instance, ContinuesList& out_continues) const override;

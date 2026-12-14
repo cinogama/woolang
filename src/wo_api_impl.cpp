@@ -116,7 +116,6 @@ void wo_init(
     lexer::init_char_lookup_table();
 
 #ifndef WO_DISABLE_COMPILER
-    init_woolang_parser(); // Initialize AST builders when init.
     LangContext::init_lang_processers();
 #endif
 
@@ -144,7 +143,6 @@ void wo_finish(void)
 
 #ifndef WO_DISABLE_COMPILER
     LangContext::shutdown_lang_processers();
-    shutdown_woolang_parser();
 #endif
 }
 

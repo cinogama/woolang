@@ -257,51 +257,6 @@ namespace wo
             , m_external(attrib.m_external)
         {
         }
-        bool AstDeclareAttribue::modify_attrib(lexer& lex, AstToken* attrib_token)
-        {
-            switch (attrib_token->m_token.type)
-            {
-            case lex_type::l_static:
-                if (m_lifecycle)
-                {
-                    lex.record_lang_error(lexer::msglevel_t::error, attrib_token, diagnose::parser::err_repeat_attribute{});
-                    return false;
-                }
-                m_lifecycle = lifecycle_attrib::STATIC;
-                break;
-            case lex_type::l_extern:
-                if (m_external)
-                {
-                    lex.record_lang_error(lexer::msglevel_t::error, attrib_token, diagnose::parser::err_repeat_attribute{});
-                    return false;
-                }
-                m_external = external_attrib::EXTERNAL;
-                break;
-            case lex_type::l_pub:
-            case lex_type::l_internal:
-            case lex_type::l_local:
-                if (m_access)
-                {
-                    lex.record_lang_error(lexer::msglevel_t::error, attrib_token, diagnose::parser::err_repeat_attribute{});
-                    return false;
-                }
-                switch (attrib_token->m_token.type)
-                {
-                case lex_type::l_pub:
-                    m_access = accessc_attrib::PUBLIC; break;
-                case lex_type::l_local:
-                    m_access = accessc_attrib::LOCAL; break;
-                case lex_type::l_internal:
-                    m_access = accessc_attrib::INTERNAL; break;
-                default:
-                    abort(); //WTF?
-                }
-                break;
-            default:
-                wo_error("Unknown attribute.");
-            }
-            return true;
-        }
         AstBase* AstDeclareAttribue::make_dup(optional<AstBase*> exist_instance, ContinuesList&) const
         {
             AstDeclareAttribue* new_instance = exist_instance

@@ -17,53 +17,32 @@
 
 #define YYPURE 1
 
-#include "wo_lang_parser.hpp"
+#include "wo_lang_ast_builder.hpp"
 
 #define YYSTYPE ::wo::parser::value
 
-/* Variadic: an A_APPEND_* macro expands to a template-id, and the comma in
- * that template argument list reaches BID as an argument separator. */
-#define BID(...)        (::wo::parser::builder_id< ::wo::ast::__VA_ARGS__ >())
-
-/* The right-hand side of a rule is the `yym` values that end at the top of
- * the parser's value stack; they are handed to the builder as that slice.
- * Collected into a braced list instead, every rule owned a copy of them in
- * yyparse's frame: over 100 KB per parse in a debug build, multiplied by
- * every level of a nested `import`. The R<n> arguments are the `$n` of the
- * rule and are not read. Variadic for the same reason as BID. */
-#define REDUCE(...)     (::wo::parser::reduce(BID(__VA_ARGS__), *ctx, yystack.l_mark + 1 - yym, yym))
-#define R0(B)           REDUCE(B)
-#define R1(B, A1)       REDUCE(B)
-#define R2(B, A1, A2)   REDUCE(B)
-#define R3(B, A1, A2, A3) \
-    REDUCE(B)
-#define R4(B, A1, A2, A3, A4) \
-    REDUCE(B)
-#define R5(B, A1, A2, A3, A4, A5) \
-    REDUCE(B)
-#define R6(B, A1, A2, A3, A4, A5, A6) \
-    REDUCE(B)
-#define R7(B, A1, A2, A3, A4, A5, A6, A7) \
-    REDUCE(B)
-#define R8(B, A1, A2, A3, A4, A5, A6, A7, A8) \
-    REDUCE(B)
-#define R9(B, A1, A2, A3, A4, A5, A6, A7, A8, A9) \
-    REDUCE(B)
-#define R10(B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) \
-    REDUCE(B)
-#define R11(B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) \
-    REDUCE(B)
-#define R12(B, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) \
-    REDUCE(B)
-
-/* pass_append_list<from, to> has a comma in its template argument list, so it
- * cannot be written directly in an R<n> call; alias it so the R<n> macros see
- * a single argument. BID re-joins the two pieces after this expansion. */
-#define A_APPEND_1_0 pass_append_list<1, 0>
-#define A_APPEND_2_0 pass_append_list<2, 0>
-#define A_APPEND_0_1 pass_append_list<0, 1>
-#define A_APPEND_1_2 pass_append_list<1, 2>
-#define A_APPEND_1_3 pass_append_list<1, 3>
+/* Every action yields its result through one of:
+ *
+ *   REDUCE(build call)  The arguments of the call are typed views of the
+ *                       right-hand side (`$n.as<T>()`, `$n.maybe<T>()`,
+ *                       `items<T>($n)`, ...); the node the call returns is
+ *                       located at the span of the rule.
+ *   PASS($n)            The rule yields RHS symbol n as it is; in a rule with
+ *                       more than one symbol a node takes the whole rule.
+ *   KEEP($n)            The same, but the symbol keeps the span it has.
+ *   ABSENT              The rule yields nothing: an optional construct that
+ *                       was not written, or one that only reported an error.
+ *
+ * The right-hand side is the `yym` values that end at the top of the parser's
+ * value stack. They are handed over in place rather than collected into a
+ * container: the collected copy put over 100 KB in yyparse's frame in a debug
+ * build, multiplied by every level of a nested `import`. The build call sits
+ * in a lambda because it must not be evaluated once an earlier build has
+ * failed, when the slots hold nothing left to view. */
+#define REDUCE(EXPR) (::wo::parser::reduce(*ctx, yystack.l_mark + 1 - yym, yym, [&]() { return (EXPR); }))
+#define PASS(SLOT)   REDUCE(::wo::parser::passed { SLOT })
+#define KEEP(SLOT)   REDUCE(::wo::parser::kept { SLOT })
+#define ABSENT       REDUCE(::wo::parser::no_node {})
 
 #if ! defined(YYSTYPE) && ! defined(YYSTYPE_IS_DECLARED)
 /* Default: YYSTYPE is the semantic value type. */
@@ -1881,1770 +1860,1910 @@ yyreduce:
     {
 case 1:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
             ctx->result = yystack.l_mark[0];
             ctx->result_valid = true;
         }
 break;
 case 2:
 	{
-            yyval = ::wo::parser::make_empty_token(*ctx);
+            yyval = ABSENT;
+            ctx->source_is_empty = true;
         }
 break;
 case 3:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 4:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 5:
 	{
-            yyval = R1(pass_repl_expression, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_echo_for_repl(yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 6:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 7:
 	{
-            yyval = R2(A_APPEND_1_0, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstBase>(yystack.l_mark[-1], yystack.l_mark[0]));
         }
 break;
 case 8:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstBase>(yystack.l_mark[0]));
         }
 break;
 case 9:
 	{
-            yyval = R2(pass_defer, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_defer(yystack.l_mark[0].as<ast::AstScope>()));
         }
 break;
 case 10:
 	{
-            yyval = R2(pass_direct<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 11:
 	{
-            yyval = R4(pass_using_namespace, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_using_namespace(ctx->lex, items<ast::AstToken>(yystack.l_mark[-1])));
         }
 break;
 case 12:
 	{
-            yyval = R2(pass_type_declare_namespace, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_declaration(
+                yystack.l_mark[-1].as<ast::AstTypeDeclare>(), ast::type_block(yystack.l_mark[0])));
         }
 break;
 case 13:
 	{
-            yyval = R7(pass_alias_type_as, yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_alias_type(
+                yystack.l_mark[-6].maybe<ast::AstDeclareAttribue>(), yystack.l_mark[-4].identifier(),
+                maybe_items<ast::AstTemplateParam>(yystack.l_mark[-3]), yystack.l_mark[-1].as<ast::AstTypeHolder>()));
         }
 break;
 case 14:
 	{
-            yyval = R7(pass_alias_value_as, yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_alias_value(
+                yystack.l_mark[-6].maybe<ast::AstDeclareAttribue>(), yystack.l_mark[-4].identifier(),
+                maybe_items<ast::AstTemplateParam>(yystack.l_mark[-3]), yystack.l_mark[-1].as<ast::AstIdentifier>()));
         }
 break;
 case 15:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 16:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 17:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 18:
 	{
-            yyval = R1(pass_empty, yystack.l_mark[0]);
+            yyval = REDUCE(ast::empty_statement());
         }
 break;
 case 19:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 20:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 21:
 	{
-            yyval = R2(pass_break, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_break(std::nullopt));
         }
 break;
 case 22:
 	{
-            yyval = R2(pass_continue, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_continue(std::nullopt));
         }
 break;
 case 23:
 	{
-            yyval = R3(pass_break_label, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_break(yystack.l_mark[-1].identifier()));
         }
 break;
 case 24:
 	{
-            yyval = R3(pass_continue_label, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_continue(yystack.l_mark[-1].identifier()));
         }
 break;
 case 25:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 26:
 	{
-            yyval = R2(pass_direct<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 27:
 	{
-            yyval = R3(pass_return_value, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_return(yystack.l_mark[-1].as<ast::AstValueBase>()));
         }
 break;
 case 28:
 	{
-            yyval = R2(pass_return, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_return(std::nullopt));
         }
 break;
 case 29:
 	{
-            yyval = R2(pass_direct_keep_source_location<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = KEEP(yystack.l_mark[-1]);
         }
 break;
 case 30:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 31:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 32:
 	{
-            /* statement-level recovery: discard the bad statement */
-            yyval = R0(pass_empty);
+            /* statement-level recovery: the bad statement is dropped */
+            yyval = REDUCE(ast::empty_statement());
         }
 break;
 case 33:
 	{
-            yyval = R2(pass_import_files, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_import(ctx->lex, yystack.l_mark[0].as<ast::AstList>(), false));
         }
 break;
 case 34:
 	{
-            yyval = R3(pass_import_files, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_import(ctx->lex, yystack.l_mark[0].as<ast::AstList>(), true));
         }
 break;
 case 35:
 	{
-            yyval = R7(pass_type_declare, yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_declare(
+                yystack.l_mark[-6].maybe<ast::AstDeclareAttribue>(), yystack.l_mark[-4].identifier(),
+                maybe_items<ast::AstTemplateParam>(yystack.l_mark[-3]), ast::access_modifier(yystack.l_mark[-1]),
+                yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 36:
 	{
-            yyval = R1(pass_empty, yystack.l_mark[0]);
+            yyval = ABSENT;
         }
 break;
 case 37:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 38:
 	{
-            yyval = R7(pass_enum_finalize, yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_enum_declare(
+                yystack.l_mark[-6].maybe<ast::AstDeclareAttribue>(), ast::access_modifier(yystack.l_mark[-4]),
+                yystack.l_mark[-3].as<ast::AstToken>(), items<ast::AstEnumItem>(yystack.l_mark[-1])));
         }
 break;
 case 39:
 	{
-            yyval = R2(pass_direct<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 40:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstEnumItem>(yystack.l_mark[0]));
         }
 break;
 case 41:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstEnumItem>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 42:
 	{
-            yyval = R2(pass_enum_item_create, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_enum_item(
+                ast::access_modifier(yystack.l_mark[-1]), yystack.l_mark[0].identifier(), std::nullopt));
         }
 break;
 case 43:
 	{
-            yyval = R4(pass_enum_item_create, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_enum_item(
+                ast::access_modifier(yystack.l_mark[-3]), yystack.l_mark[-2].identifier(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 44:
 	{
-            yyval = R3(pass_namespace, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_namespace(ast::names(yystack.l_mark[-1]), ast::block_content(yystack.l_mark[0])));
         }
 break;
 case 45:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstToken>(yystack.l_mark[0]));
         }
 break;
 case 46:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstToken>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 47:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(yystack.l_mark[0].identifier()));
         }
 break;
 case 48:
 	{
-            yyval = R1(pass_sentence_block<0>, yystack.l_mark[0]);
+            yyval = REDUCE(ast::as_block(yystack.l_mark[0].as()));
         }
 break;
 case 49:
 	{
-            yyval = R3(pass_sentence_block<1>, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::as_block(yystack.l_mark[-1].as()));
         }
 break;
 case 50:
 	{
-            yyval = R2(pass_empty, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::empty_statement());
         }
 break;
 case 51:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 52:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 53:
 	{
-            yyval = R1(pass_attribute, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 54:
 	{
-            yyval = R2(pass_attribute_append, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::merge_declare_attributes(
+                ctx->lex, yystack.l_mark[-1].as<ast::AstDeclareAttribue>(), yystack.l_mark[0].as<ast::AstDeclareAttribue>()));
         }
 break;
 case 55:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 56:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 57:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 58:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_declare_attribute(ast::AstDeclareAttribue::STATIC));
         }
 break;
 case 59:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_declare_attribute(ast::AstDeclareAttribue::EXTERNAL));
         }
 break;
 case 60:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_declare_attribute(ast::AstDeclareAttribue::PUBLIC));
         }
 break;
 case 61:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_declare_attribute(ast::AstDeclareAttribue::INTERNAL));
         }
 break;
 case 62:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_declare_attribute(ast::AstDeclareAttribue::LOCAL));
         }
 break;
 case 63:
 	{
-            yyval = R2(pass_direct<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 64:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 65:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 66:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 67:
 	{
-            yyval = R3(pass_build_where_constraint, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_where_constraints(items<ast::AstValueBase>(yystack.l_mark[-1])));
         }
 break;
 case 68:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstValueBase>(yystack.l_mark[0]));
         }
 break;
 case 69:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstValueBase>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 70:
 	{
-            yyval = R10(pass_func_def_named, yystack.l_mark[-9], yystack.l_mark[-8], yystack.l_mark[-7], yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_function_define(
+                yystack.l_mark[-9].maybe<ast::AstDeclareAttribue>(), yystack.l_mark[-7].as<ast::AstToken>(),
+                maybe_items<ast::AstTemplateParam>(yystack.l_mark[-6]), ast::parameters(ctx->lex, yystack.l_mark[-4]),
+                yystack.l_mark[-2].maybe<ast::AstTypeHolder>(), yystack.l_mark[-1].maybe<ast::AstWhereConstraints>(),
+                yystack.l_mark[0].as()));
         }
 break;
 case 71:
 	{
-            yyval = R11(pass_func_def_oper, yystack.l_mark[-10], yystack.l_mark[-9], yystack.l_mark[-8], yystack.l_mark[-7], yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_function_define(
+                yystack.l_mark[-10].maybe<ast::AstDeclareAttribue>(), yystack.l_mark[-7].as<ast::AstToken>(),
+                maybe_items<ast::AstTemplateParam>(yystack.l_mark[-6]), ast::parameters(ctx->lex, yystack.l_mark[-4]),
+                yystack.l_mark[-2].maybe<ast::AstTypeHolder>(), yystack.l_mark[-1].maybe<ast::AstWhereConstraints>(),
+                yystack.l_mark[0].as()));
         }
 break;
 case 72:
 	{
-            yyval = R11(pass_func_def_extn, yystack.l_mark[-10], yystack.l_mark[-9], yystack.l_mark[-8], yystack.l_mark[-7], yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_extern_function(
+                yystack.l_mark[-10].as<ast::AstExternInformation>(), yystack.l_mark[-9].maybe<ast::AstDeclareAttribue>(),
+                yystack.l_mark[-7].as<ast::AstToken>(), maybe_items<ast::AstTemplateParam>(yystack.l_mark[-6]),
+                ast::parameters(ctx->lex, yystack.l_mark[-4]), yystack.l_mark[-2].as<ast::AstTypeHolder>(),
+                yystack.l_mark[-1].maybe<ast::AstWhereConstraints>()));
         }
 break;
 case 73:
 	{
-            yyval = R12(pass_func_def_extn_oper, yystack.l_mark[-11], yystack.l_mark[-10], yystack.l_mark[-9], yystack.l_mark[-8], yystack.l_mark[-7], yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_extern_function(
+                yystack.l_mark[-11].as<ast::AstExternInformation>(), yystack.l_mark[-10].maybe<ast::AstDeclareAttribue>(),
+                yystack.l_mark[-7].as<ast::AstToken>(), maybe_items<ast::AstTemplateParam>(yystack.l_mark[-6]),
+                ast::parameters(ctx->lex, yystack.l_mark[-4]), yystack.l_mark[-2].as<ast::AstTypeHolder>(),
+                yystack.l_mark[-1].maybe<ast::AstWhereConstraints>()));
         }
 break;
 case 74:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_ADD)));
         }
 break;
 case 75:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_SUB)));
         }
 break;
 case 76:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_MUL)));
         }
 break;
 case 77:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_DIV)));
         }
 break;
 case 78:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_MOD)));
         }
 break;
 case 79:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_LESS)));
         }
 break;
 case 80:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_GREAT)));
         }
 break;
 case 81:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_LESSEQ)));
         }
 break;
 case 82:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_GREATEQ)));
         }
 break;
 case 83:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_EQ)));
         }
 break;
 case 84:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_NEQ)));
         }
 break;
 case 85:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_LAND)));
         }
 break;
 case 86:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_LOR)));
         }
 break;
 case 87:
 	{
-            yyval = R2(pass_token, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_INDEX)));
         }
 break;
 case 88:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(WO_PSTR(operator_AS)));
         }
 break;
 case 89:
 	{
-            yyval = R6(pass_extern, yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_extern_information(
+                yystack.l_mark[-1].as<ast::AstValueBase>(), yystack.l_mark[-3].as<ast::AstValueBase>()));
         }
 break;
 case 90:
 	{
-            yyval = R4(pass_extern, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_extern_information(yystack.l_mark[-1].as<ast::AstValueBase>(), std::nullopt));
         }
 break;
 case 91:
 	{
-            yyval = R3(pass_mark_label, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_labeled(yystack.l_mark[-2].identifier(), yystack.l_mark[0].as()));
         }
 break;
 case 92:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 93:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 94:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 95:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 96:
 	{
-            yyval = R5(pass_while, yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_while(yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstScope>()));
         }
 break;
 case 97:
 	{
-            yyval = R2(pass_direct<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 98:
 	{
-            yyval = R8(pass_for_defined, yystack.l_mark[-7], yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_for(
+                yystack.l_mark[-5].as<ast::AstVariableDefines>(), yystack.l_mark[-4].maybe<ast::AstValueBase>(),
+                yystack.l_mark[-2].maybe<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstScope>()));
         }
 break;
 case 99:
 	{
-            yyval = R9(pass_for_expr, yystack.l_mark[-8], yystack.l_mark[-7], yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_for(
+                yystack.l_mark[-6].maybe<ast::AstValueBase>(), yystack.l_mark[-4].maybe<ast::AstValueBase>(),
+                yystack.l_mark[-2].maybe<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstScope>()));
         }
 break;
 case 100:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 101:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 102:
 	{
-            yyval = R9(pass_foreach, yystack.l_mark[-8], yystack.l_mark[-7], yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_foreach(
+                yystack.l_mark[-4].as<ast::AstPatternBase>(), yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstScope>()));
         }
 break;
 case 103:
 	{
-            yyval = R6(pass_if, yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_if(yystack.l_mark[-3].as<ast::AstValueBase>(), yystack.l_mark[-1].as(), yystack.l_mark[0].maybe()));
         }
 break;
 case 104:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 105:
 	{
-            yyval = R2(pass_direct<1>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 106:
 	{
-            yyval = R3(pass_variable_defines, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_variable_defines(
+                yystack.l_mark[-2].maybe<ast::AstDeclareAttribue>(), items<ast::AstVariableDefineItem>(yystack.l_mark[0])));
         }
 break;
 case 107:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstVariableDefineItem>(yystack.l_mark[0]));
         }
 break;
 case 108:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstVariableDefineItem>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 109:
 	{
-            yyval = R3(pass_variable_define_item, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_variable_define(
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 110:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 111:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 112:
 	{
-            yyval = R2(pass_do_void_cast, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_do_as_void(yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 113:
 	{
-            yyval = R2(pass_mark_mut, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_mark_mutable(yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 114:
 	{
-            yyval = R2(pass_mark_immut, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_mark_immutable(yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 115:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 116:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 117:
 	{
-            yyval = R5(pass_conditional_expression, yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_conditional(
+                yystack.l_mark[-4].as<ast::AstValueBase>(), yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 118:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 119:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::ASSIGN, false,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 120:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::ADD_ASSIGN, false,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 121:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::SUBSTRACT_ASSIGN, false,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 122:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::MULTIPLY_ASSIGN, false,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 123:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::DIVIDE_ASSIGN, false,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 124:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::MODULO_ASSIGN, false,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 125:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::ASSIGN, true,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 126:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::ADD_ASSIGN, true,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 127:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::SUBSTRACT_ASSIGN, true,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 128:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::MULTIPLY_ASSIGN, true,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 129:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::DIVIDE_ASSIGN, true,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 130:
 	{
-            yyval = R3(pass_assign_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign(
+                ast::AstValueAssign::MODULO_ASSIGN, true,
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 131:
 	{
-            yyval = R1(pass_pattern_for_assign, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_assign_pattern(yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 132:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 133:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 134:
 	{
-            yyval = R3(pass_direct<1>, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 135:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 136:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 137:
 	{
-            yyval = R3(pass_build_bind_monad, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_bind_monad(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 138:
 	{
-            yyval = R3(pass_build_bind_monad, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_bind_monad(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 139:
 	{
-            yyval = R3(pass_build_bind_monad, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_bind_monad(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 140:
 	{
-            yyval = R3(pass_build_map_monad, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_map_monad(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 141:
 	{
-            yyval = R3(pass_build_map_monad, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_map_monad(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 142:
 	{
-            yyval = R3(pass_build_map_monad, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_map_monad(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 143:
 	{
-            yyval = R9(pass_func_lambda_ml, yystack.l_mark[-8], yystack.l_mark[-7], yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_lambda(
+                maybe_items<ast::AstTemplateParam>(yystack.l_mark[-6]), ast::parameters(ctx->lex, yystack.l_mark[-4]),
+                yystack.l_mark[-2].maybe<ast::AstTypeHolder>(), yystack.l_mark[-1].maybe<ast::AstWhereConstraints>(),
+                yystack.l_mark[0].as()));
         }
 break;
 case 144:
 	{
-            yyval = R7(pass_func_lambda, yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_expression_lambda(
+                maybe_items<ast::AstTemplateParam>(yystack.l_mark[-5]), ast::parameters(ctx->lex, yystack.l_mark[-4]),
+                yystack.l_mark[-2].as<ast::AstScope>(), yystack.l_mark[-1].maybe<ast::AstVariableDefines>()));
         }
 break;
 case 145:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 146:
 	{
-            yyval = R2(pass_reverse_vardef, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_reversed_variable_defines(
+                items<ast::AstVariableDefineItem>(yystack.l_mark[0])));
         }
 break;
 case 147:
 	{
-            yyval = R1(pass_sentence_block<0>, yystack.l_mark[0]);
+            yyval = REDUCE(ast::as_block(yystack.l_mark[0].as()));
         }
 break;
 case 148:
 	{
-            yyval = R1(pass_return_lambda, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_return(yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 149:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 150:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 151:
 	{
-            yyval = R2(pass_direct_keep_source_location<1>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = KEEP(yystack.l_mark[0]);
         }
 break;
 case 152:
 	{
-            yyval = R2(pass_direct_keep_source_location<1>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = KEEP(yystack.l_mark[0]);
         }
 break;
 case 153:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 154:
 	{
-            yyval = R2(pass_type_mutable, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::mark_mutable_type(yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 155:
 	{
-            yyval = R2(pass_type_immutable, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::mark_immutable_type(yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 156:
 	{
-            yyval = R1(pass_type_nil, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_from_name(yystack.l_mark[0].as<ast::AstIdentifier>()));
         }
 break;
 case 157:
 	{
-            yyval = R3(pass_type_func, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_function_type(
+                ctx->lex, yystack.l_mark[-2].as<ast::AstList>(), yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 158:
 	{
-            yyval = R4(pass_type_struct, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_struct_type(
+                ctx->lex, items<ast::AstStructFieldDefine>(yystack.l_mark[-1])));
         }
 break;
 case 159:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 160:
 	{
-            yyval = R1(pass_type_tuple, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_tuple_type(ctx->lex, yystack.l_mark[0].as<ast::AstList>()));
         }
 break;
 case 161:
 	{
-            yyval = R0(pass_create_list<0>);
+            yyval = REDUCE(empty_list());
         }
 break;
 case 162:
 	{
-            yyval = R2(pass_direct<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 163:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstStructFieldDefine>(yystack.l_mark[0]));
         }
 break;
 case 164:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstStructFieldDefine>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 165:
 	{
-            yyval = R3(pass_type_struct_field, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_struct_field(
+                ast::access_modifier(yystack.l_mark[-2]), yystack.l_mark[-1].identifier(), yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 166:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 167:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 168:
 	{
-            yyval = R1(pass_type_from_identifier, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_from_name(yystack.l_mark[0].as<ast::AstIdentifier>()));
         }
 break;
 case 169:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 170:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 171:
 	{
-            yyval = R1(pass_type_from_identifier, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_from_name(yystack.l_mark[0].as<ast::AstIdentifier>()));
         }
 break;
 case 172:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 173:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 174:
 	{
-            yyval = R4(pass_typeof, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_typeof_type(yystack.l_mark[-1].as<ast::AstValueBase>()));
         }
 break;
 case 175:
 	{
-            yyval = R4(pass_direct<2>, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 176:
 	{
-            yyval = R4(pass_direct<2>, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 177:
 	{
-            yyval = R2(pass_underlying, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_underlying_type(yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 178:
 	{
-            yyval = R3(pass_direct<1>, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 179:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 180:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstToken>(yystack.l_mark[0]));
         }
 break;
 case 181:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstBase>(yystack.l_mark[0]));
         }
 break;
 case 182:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstBase>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 183:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstBase>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 184:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::variadic_marker());
         }
 break;
 case 185:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 186:
 	{
-            yyval = R0(pass_create_list<0>);
+            yyval = REDUCE(empty_list());
         }
 break;
 case 187:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstBase>(yystack.l_mark[0]));
         }
 break;
 case 188:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstBase>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 189:
 	{
-            yyval = R2(pass_func_argument, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_parameter(
+                yystack.l_mark[-1].as<ast::AstPatternBase>(), yystack.l_mark[0].maybe<ast::AstTypeHolder>()));
         }
 break;
 case 190:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::variadic_marker());
         }
 break;
 case 191:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 192:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 193:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 194:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::LOGICAL_OR,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 195:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 196:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::LOGICAL_AND,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 197:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 198:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::EQUAL,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 199:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::NOT_EQUAL,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 200:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 201:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::GREATER,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 202:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::LESS,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 203:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::LESS_EQUAL,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 204:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::GREATER_EQUAL,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 205:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 206:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::ADD,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 207:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::SUBSTRACT,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 208:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 209:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::MULTIPLY,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 210:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::DIVIDE,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 211:
 	{
-            yyval = R3(pass_binary_operation, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_binary_operator(
+                ast::AstValueBinaryOperator::MODULO,
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 212:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 213:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 214:
 	{
-            yyval = R2(pass_unary_operation, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_unary_operator(
+                ast::AstValueUnaryOperator::NEGATIVE, yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 215:
 	{
-            yyval = R2(pass_unary_operation, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_unary_operator(
+                ast::AstValueUnaryOperator::LOGICAL_NOT, yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 216:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 217:
 	{
-            yyval = R2(pass_cast_type, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_cast(
+                yystack.l_mark[-1].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 218:
 	{
-            yyval = R2(pass_check_type_is, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_check_is(
+                yystack.l_mark[-1].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 219:
 	{
-            yyval = R2(pass_check_type_assert, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_check_assert(
+                yystack.l_mark[-1].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 220:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 221:
 	{
-            yyval = R2(pass_direct_keep_source_location<1>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = KEEP(yystack.l_mark[0]);
         }
 break;
 case 222:
 	{
-            yyval = R2(pass_direct_keep_source_location<1>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = KEEP(yystack.l_mark[0]);
         }
 break;
 case 223:
 	{
-            yyval = R2(pass_expand_arguments, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_unpack(yystack.l_mark[-1].as<ast::AstValueBase>()));
         }
 break;
 case 224:
 	{
-            yyval = R1(pass_variadic_arguments_pack, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_variadic_pack());
         }
 break;
 case 225:
 	{
-            yyval = R1(pass_literal, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_integer_literal(yystack.l_mark[0].text()));
         }
 break;
 case 226:
 	{
-            yyval = R1(pass_literal, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_real_literal(yystack.l_mark[0].text()));
         }
 break;
 case 227:
 	{
-            yyval = R1(pass_literal, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_string_literal(yystack.l_mark[0].text()));
         }
 break;
 case 228:
 	{
-            yyval = R1(pass_literal, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_string_literal(yystack.l_mark[0].text()));
         }
 break;
 case 229:
 	{
-            yyval = R1(pass_literal_char, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 230:
 	{
-            yyval = R1(pass_literal, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_handle_literal(yystack.l_mark[0].text()));
         }
 break;
 case 231:
 	{
-            yyval = R1(pass_literal, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_nil_literal());
         }
 break;
 case 232:
 	{
-            yyval = R1(pass_literal, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_bool_literal(true));
         }
 break;
 case 233:
 	{
-            yyval = R1(pass_literal, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_bool_literal(false));
         }
 break;
 case 234:
 	{
-            yyval = R4(pass_typeid, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_typeid_type(yystack.l_mark[-1].as<ast::AstTypeHolder>()));
         }
 break;
 case 235:
 	{
-            yyval = R4(pass_typeid, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_typeid_type(yystack.l_mark[-1].as<ast::AstTypeHolder>()));
         }
 break;
 case 236:
 	{
-            yyval = R4(pass_typeid_with_expr, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_typeid_expression(yystack.l_mark[-1].as<ast::AstValueBase>()));
         }
 break;
 case 237:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 238:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 239:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 240:
 	{
-            yyval = R1(pass_tuple_instance, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_tuple_literal(items<ast::AstValueBase>(yystack.l_mark[0])));
         }
 break;
 case 241:
 	{
-            yyval = R4(pass_struct_instance, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_struct_literal(
+                ctx->lex, yystack.l_mark[-3].maybe<ast::AstTypeHolder>(),
+                items<ast::AstStructFieldValuePair>(yystack.l_mark[-1])));
         }
 break;
 case 242:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_char_literal(yystack.l_mark[0].text()));
         }
 break;
 case 243:
 	{
-            yyval = R3(pass_format_finish, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_format_string(
+                yystack.l_mark[-2].as<ast::AstValueLiteral>(), yystack.l_mark[-1].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueLiteral>()));
         }
 break;
 case 244:
 	{
-            yyval = R1(pass_format_cast_string, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_format_cast(yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 245:
 	{
-            yyval = R3(pass_format_connect, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_format_concat(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[-1].as<ast::AstValueLiteral>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 246:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_string_literal(yystack.l_mark[0].text()));
         }
 break;
 case 247:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_string_literal(yystack.l_mark[0].text()));
         }
 break;
 case 248:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_string_literal(yystack.l_mark[0].text()));
         }
 break;
 case 249:
 	{
-            yyval = R3(pass_array_instance, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_array_literal(items<ast::AstValueBase>(yystack.l_mark[-1]), false));
         }
 break;
 case 250:
 	{
-            yyval = R4(pass_vec_instance, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_array_literal(items<ast::AstValueBase>(yystack.l_mark[-2]), true));
         }
 break;
 case 251:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 252:
 	{
-            yyval = R3(pass_create_list<1>, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstValueBase>(yystack.l_mark[-1]));
         }
 break;
 case 253:
 	{
-            yyval = R5(A_APPEND_1_3, yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(prepended<ast::AstValueBase>(yystack.l_mark[-3], yystack.l_mark[-1]));
         }
 break;
 case 254:
 	{
-            yyval = R3(pass_dict_instance, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_map_literal(items<ast::AstKeyValuePair>(yystack.l_mark[-1]), false));
         }
 break;
 case 255:
 	{
-            yyval = R4(pass_map_instance, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_map_literal(items<ast::AstKeyValuePair>(yystack.l_mark[-2]), true));
         }
 break;
 case 256:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstKeyValuePair>(yystack.l_mark[0]));
         }
 break;
 case 257:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstKeyValuePair>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 258:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 259:
 	{
-            yyval = R3(pass_dict_field_init_pair, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_key_value(
+                ctx->lex, yystack.l_mark[-2].as<ast::AstValueArrayOrVec>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 260:
 	{
-            yyval = R1(pass_variable, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_variable(yystack.l_mark[0].as<ast::AstIdentifier>()));
         }
 break;
 case 261:
 	{
-            yyval = R3(pass_direct<1>, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 262:
 	{
-            yyval = R2(pass_build_identifier_typeof, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_scoped_identifier(
+                ast::type_scoped_path_of(yystack.l_mark[-1]),
+                maybe_items<ast::AstTemplateArgument>(yystack.l_mark[0])));
         }
 break;
 case 263:
 	{
-            yyval = R2(pass_build_identifier_normal, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_scoped_identifier(
+                ast::names(yystack.l_mark[-1]), false, maybe_items<ast::AstTemplateArgument>(yystack.l_mark[0])));
         }
 break;
 case 264:
 	{
-            yyval = R2(pass_build_identifier_global, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_scoped_identifier(
+                ast::names(yystack.l_mark[-1]), true, maybe_items<ast::AstTemplateArgument>(yystack.l_mark[0])));
         }
 break;
 case 265:
 	{
-            yyval = R2(pass_build_identifier_typeof, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_scoped_identifier(
+                ast::type_scoped_path_of(yystack.l_mark[-1]),
+                maybe_items<ast::AstTemplateArgument>(yystack.l_mark[0])));
         }
 break;
 case 266:
 	{
-            yyval = R2(pass_build_identifier_normal, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_scoped_identifier(
+                ast::names(yystack.l_mark[-1]), false, maybe_items<ast::AstTemplateArgument>(yystack.l_mark[0])));
         }
 break;
 case 267:
 	{
-            yyval = R2(pass_build_identifier_global, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_scoped_identifier(
+                ast::names(yystack.l_mark[-1]), true, maybe_items<ast::AstTemplateArgument>(yystack.l_mark[0])));
         }
 break;
 case 268:
 	{
-            yyval = R2(A_APPEND_0_1, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(prepended<ast::AstBase>(yystack.l_mark[-1], yystack.l_mark[0]));
         }
 break;
 case 269:
 	{
-            yyval = R2(A_APPEND_0_1, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(prepended<ast::AstToken>(yystack.l_mark[-1], yystack.l_mark[0]));
         }
 break;
 case 270:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstToken>(yystack.l_mark[0]));
         }
 break;
 case 271:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 272:
 	{
-            yyval = R2(pass_create_list<1>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstToken>(yystack.l_mark[0]));
         }
 break;
 case 273:
 	{
-            yyval = R3(A_APPEND_1_2, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(prepended<ast::AstToken>(yystack.l_mark[-1], yystack.l_mark[0]));
         }
 break;
 case 274:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 275:
 	{
-            yyval = R4(pass_index_operation_regular, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_index(
+                yystack.l_mark[-3].as<ast::AstValueBase>(), yystack.l_mark[-1].as<ast::AstValueBase>()));
         }
 break;
 case 276:
 	{
-            yyval = R3(pass_index_operation_member, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_index(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 277:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_string_literal(yystack.l_mark[0].text()));
         }
 break;
 case 278:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_integer_literal(yystack.l_mark[0].text()));
         }
 break;
 case 279:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 280:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 281:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 282:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 283:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 284:
 	{
-            yyval = R3(pass_direct<1>, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 285:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 286:
 	{
-            yyval = R0(pass_create_list<0>);
+            yyval = REDUCE(empty_list());
         }
 break;
 case 287:
 	{
-            yyval = R2(pass_normal_function_call, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_function_call(
+                yystack.l_mark[-1].as<ast::AstValueBase>(), items<ast::AstValueBase>(yystack.l_mark[0])));
         }
 break;
 case 288:
 	{
-            yyval = R2(pass_directly_function_call_append_arguments, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::append_call_arguments(
+                yystack.l_mark[-1].as<ast::AstValueFunctionCall>(), items<ast::AstValueBase>(yystack.l_mark[0])));
         }
 break;
 case 289:
 	{
-            yyval = R3(pass_directly_function_call, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_direct_call(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 290:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 291:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 292:
 	{
-            yyval = R3(pass_inverse_function_call, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_inverse_call(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 293:
 	{
-            yyval = R3(pass_inverse_function_call, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_inverse_call(
+                yystack.l_mark[-2].as<ast::AstValueBase>(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 294:
 	{
-            yyval = R2(pass_direct<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 295:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstValueBase>(yystack.l_mark[0]));
         }
 break;
 case 296:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstValueBase>(yystack.l_mark[0]));
         }
 break;
 case 297:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstValueBase>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 298:
 	{
-            yyval = R1(pass_empty, yystack.l_mark[0]);
+            yyval = ABSENT;
         }
 break;
 case 299:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 300:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 301:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 302:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 303:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 304:
 	{
-            yyval = R3(pass_direct<1>, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = KEEP(yystack.l_mark[-1]);
         }
 break;
 case 305:
 	{
-            yyval = R3(pass_direct<1>, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = KEEP(yystack.l_mark[-1]);
         }
 break;
 case 306:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 307:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstTemplateArgument>(yystack.l_mark[0]));
         }
 break;
 case 308:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstTemplateArgument>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 309:
 	{
-            yyval = R1(pass_create_template_argument, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_type_template_argument(yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 310:
 	{
-            yyval = R3(pass_create_template_argument, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_value_template_argument(yystack.l_mark[-1].as<ast::AstValueBase>()));
         }
 break;
 case 311:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 312:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 313:
 	{
-            yyval = R3(pass_direct<1>, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = KEEP(yystack.l_mark[-1]);
         }
 break;
 case 314:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstTemplateParam>(yystack.l_mark[0]));
         }
 break;
 case 315:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstTemplateParam>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 316:
 	{
-            yyval = R1(pass_create_template_param, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_template_param(yystack.l_mark[0].identifier(), std::nullopt));
         }
 break;
 case 317:
 	{
-            yyval = R3(pass_create_template_param, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_template_param(
+                yystack.l_mark[-2].identifier(), yystack.l_mark[0].as<ast::AstTypeHolder>()));
         }
 break;
 case 318:
 	{
-            yyval = R8(pass_union_declare, yystack.l_mark[-7], yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_union_declare(
+                yystack.l_mark[-7].maybe<ast::AstDeclareAttribue>(), ast::access_modifier(yystack.l_mark[-5]),
+                yystack.l_mark[-4].as<ast::AstToken>(), maybe_items<ast::AstTemplateParam>(yystack.l_mark[-3]),
+                items<ast::AstUnionItem>(yystack.l_mark[-1])));
         }
 break;
 case 319:
 	{
-            yyval = R2(pass_direct<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 320:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstUnionItem>(yystack.l_mark[0]));
         }
 break;
 case 321:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstUnionItem>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 322:
 	{
-            yyval = R2(pass_union_item, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_union_item(
+                ast::access_modifier(yystack.l_mark[-1]), yystack.l_mark[0].identifier(), std::nullopt));
         }
 break;
 case 323:
 	{
-            yyval = R5(pass_union_item_constructor, yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_union_item(
+                ast::access_modifier(yystack.l_mark[-4]), yystack.l_mark[-3].identifier(), yystack.l_mark[-1].as<ast::AstTypeHolder>()));
         }
 break;
 case 324:
 	{
-            yyval = R7(pass_match, yystack.l_mark[-6], yystack.l_mark[-5], yystack.l_mark[-4], yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_match(
+                yystack.l_mark[-4].as<ast::AstValueBase>(), items<ast::AstMatchCase>(yystack.l_mark[-1])));
         }
 break;
 case 325:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstMatchCase>(yystack.l_mark[0]));
         }
 break;
 case 326:
 	{
-            yyval = R2(A_APPEND_1_0, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstMatchCase>(yystack.l_mark[-1], yystack.l_mark[0]));
         }
 break;
 case 327:
 	{
-            yyval = R3(pass_match_union_case, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_match_case(
+                yystack.l_mark[-2].as<ast::AstPatternBase>(), yystack.l_mark[0].as<ast::AstScope>()));
         }
 break;
 case 328:
 	{
-            yyval = R1(pass_union_pattern_identifier_or_takeplace, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_union_pattern(yystack.l_mark[0].identifier(), std::nullopt));
         }
 break;
 case 329:
 	{
-            yyval = R4(pass_union_pattern_contain_element, yystack.l_mark[-3], yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_union_pattern(
+                yystack.l_mark[-3].identifier(), yystack.l_mark[-1].as<ast::AstPatternBase>()));
         }
 break;
 case 330:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 331:
 	{
-            yyval = R1(pass_empty, yystack.l_mark[0]);
+            yyval = ABSENT;
         }
 break;
 case 332:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(empty_list());
         }
 break;
 case 333:
 	{
-            yyval = R2(pass_direct<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 334:
 	{
-            yyval = R0(pass_empty);
+            yyval = ABSENT;
         }
 break;
 case 335:
 	{
-            yyval = R1(pass_empty, yystack.l_mark[0]);
+            yyval = ABSENT;
         }
 break;
 case 336:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstStructFieldValuePair>(yystack.l_mark[0]));
         }
 break;
 case 337:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstStructFieldValuePair>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 338:
 	{
-            yyval = R3(pass_struct_member_init_pair, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_field_value(yystack.l_mark[-2].identifier(), yystack.l_mark[0].as<ast::AstValueBase>()));
         }
 break;
 case 339:
 	{
-            yyval = R1(pass_pattern_identifier_or_takepace, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_single_pattern(false, yystack.l_mark[0].identifier(), std::nullopt));
         }
 break;
 case 340:
 	{
-            yyval = R2(pass_pattern_mut_identifier_or_takepace, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_single_pattern(true, yystack.l_mark[0].identifier(), std::nullopt));
         }
 break;
 case 341:
 	{
-            yyval = R3(pass_pattern_tuple, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_tuple_pattern(items<ast::AstPatternBase>(yystack.l_mark[-1])));
         }
 break;
 case 342:
 	{
-            yyval = R3(pass_pattern_tuple, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_tuple_pattern({}));
         }
 break;
 case 343:
 	{
-            yyval = R2(pass_pattern_identifier_or_takepace_with_template, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_single_pattern(
+                false, yystack.l_mark[-1].identifier(), items<ast::AstTemplateParam>(yystack.l_mark[0])));
         }
 break;
 case 344:
 	{
-            yyval = R3(pass_pattern_mut_identifier_or_takepace_with_template, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_single_pattern(
+                true, yystack.l_mark[-1].identifier(), items<ast::AstTemplateParam>(yystack.l_mark[0])));
         }
 break;
 case 345:
 	{
-            yyval = R2(pass_direct<0>, yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[-1]);
         }
 break;
 case 346:
 	{
-            yyval = R1(pass_create_list<0>, yystack.l_mark[0]);
+            yyval = REDUCE(list_of<ast::AstPatternBase>(yystack.l_mark[0]));
         }
 break;
 case 347:
 	{
-            yyval = R3(A_APPEND_2_0, yystack.l_mark[-2], yystack.l_mark[-1], yystack.l_mark[0]);
+            yyval = REDUCE(appended<ast::AstPatternBase>(yystack.l_mark[-2], yystack.l_mark[0]));
         }
 break;
 case 348:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::written_name(yystack.l_mark[0].identifier()));
         }
 break;
 case 349:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = REDUCE(ast::build_nil_identifier());
         }
 break;
 case 350:
 	{
-            yyval = R1(pass_direct<0>, yystack.l_mark[0]);
+            yyval = PASS(yystack.l_mark[0]);
         }
 break;
 case 351:
 	{
-            yyval = R1(pass_useless_token, yystack.l_mark[0]);
+            yyval = REDUCE(::wo::parser::reject_token(ctx->lex, yystack.l_mark[0].text()));
         }
 break;
 case 352:
 	{
-            yyval = R1(pass_useless_token, yystack.l_mark[0]);
+            yyval = REDUCE(::wo::parser::reject_token(ctx->lex, yystack.l_mark[0].text()));
         }
 break;
 case 353:
 	{
-            yyval = R1(pass_token, yystack.l_mark[0]);
+            yyval = ABSENT;
 
             ctx->lex.record_diagnose(
                 ::wo::lexer::msglevel_t::error,

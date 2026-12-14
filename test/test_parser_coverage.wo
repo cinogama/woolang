@@ -5,8 +5,7 @@ namespace test_parser_coverage
 {
     /* Operator overloads for the 7 relational/subtraction/logical-or
        operators that were never defined in any test.
-       Covers get_operator_overload_function_name_by_token() switch cases
-       at wo_lang_ast_builder.cpp:301-324. */
+       Covers the operator_* names of OVERLOADINGABLE_OPERATOR in woolang.y. */
     type OrdStr: string
     {
         func operator - (a: OrdStr, b: OrdStr)
@@ -52,7 +51,7 @@ namespace test_parser_coverage
         test_assure(s1 || s2);
     }
 
-    /* /= compound assignment — ast_builder.cpp:994-995 (l_div_assign). */
+    /* /= compound assignment (T_l_div_assign in woolang.y). */
     func test_div_assign()
     {
         let mut a = 100;
@@ -60,7 +59,7 @@ namespace test_parser_coverage
         test_equal(a, 25);
     }
 
-    /* *: value-copy mul-assign — ast_builder.cpp:1004-1005 (l_value_mul_assign). */
+    /* *: value-copy mul-assign (T_l_value_mul_assign in woolang.y). */
     func test_value_mul_assign()
     {
         let mut n = 21;
@@ -68,7 +67,7 @@ namespace test_parser_coverage
         test_equal(n, 42);
     }
 
-    /* local access modifier on struct fields — ast_builder.cpp:844-845. */
+    /* local access modifier on struct fields (build_struct_field). */
     type PrivHolder: struct
     {
         pub      pub_f:  int,
@@ -83,14 +82,14 @@ namespace test_parser_coverage
     }
 
     /* where-clause on a multi-line lambda.
-       Covers pass_func_lambda_ml (L543). */
+       Covers build_lambda. */
     func test_where_on_lambdas()
     {
         let f = func(x: int) where x is int; { return x + 1; };
         test_equal(f(5), 6);
     }
 
-    /* Variadic function-typed parameters — ast_builder.cpp:820-822.
+    /* Variadic function-typed parameters — build_function_type.
        The (...)=>void and (int, ...)=>void type annotations exercise
        the variadic-in-type-position code path. */
     func var_void(...)=> void { do nil; }

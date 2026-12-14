@@ -10,119 +10,121 @@ namespace wo
     using namespace std;
 namespace parser
 {
-    value make_empty_token(context& ctx)
+    namespace
     {
-        value result{};
-        result.is_ast = false;
-        result.has_token = false;
-        result.ast = nullptr;
-        result.tok_type = lex_type::l_empty;
-        result.tok_identifier = nullptr;
-
-        if (ctx.lookahead_valid)
+        /* Gives `result` the span of the RHS values: from where the first one
+         * starts to just past the last token among them. An empty rule starts
+         * at the lookahead. */
+        void set_span(context& ctx, value& result, const value* rhs, size_t rhs_count)
         {
-            result.begin = source_info{
-                ctx.lookahead.m_token_begin[0],
-                ctx.lookahead.m_token_begin[1] };
-            result.end = source_info{
-                ctx.lookahead.m_token_end[0],
-                ctx.lookahead.m_token_end[1] };
-        }
-
-        return result;
-    }
-
-    value reduce(size_t builder_index, context& ctx, const value* rhs, size_t rhs_count)
-    {
-        if (ctx.has_error_node)
-        {
-            /* The old driver stopped invoking builders after an error token
-             * had been reduced; keep that behaviour. */
-            value result{};
-            result.is_ast = false;
             result.has_token = false;
-            result.ast = nullptr;
-            result.tok_type = lex_type::l_error;
-            result.tok_identifier = nullptr;
 
-            if (ctx.lookahead_valid)
+            if (rhs_count != 0)
             {
-                result.begin = source_info{
-                    ctx.lookahead.m_token_end[0],
-                    ctx.lookahead.m_token_end[1] };
-            }
-            result.end = result.begin;
-            return result;
-        }
-
-        ctx.reduce_inputs.clear();
-        ctx.reduce_inputs.reserve(rhs_count);
-        for (size_t i = 0; i < rhs_count; ++i)
-            ctx.reduce_inputs.push_back(rhs[i].to_produce());
-
-        auto builder = get_builder(builder_index);
-        produce built = builder(ctx.lex, ctx.reduce_inputs);
-
-        value result{};
-        result.is_ast = built.is_ast();
-        result.has_token = false;
-        if (result.is_ast)
-        {
-            result.ast = built.read_ast();
-        }
-        else
-        {
-            const token& built_token = built.read_token();
-            result.tok_type = built_token.type;
-            result.tok_identifier = built_token.identifier;
-        }
-
-        if (rhs_count != 0)
-        {
-            result.begin = rhs[0].begin;
-            for (size_t i = 0; i < rhs_count; ++i)
-            {
-                if (rhs[i].has_token)
+                result.begin = rhs[0].begin;
+                for (size_t i = 0; i < rhs_count; ++i)
                 {
-                    result.has_token = true;
-                    result.end = rhs[i].end;
+                    if (rhs[i].has_token)
+                    {
+                        result.has_token = true;
+                        result.end = rhs[i].end;
+                    }
                 }
             }
-        }
-        else if (ctx.lookahead_valid)
-        {
-            result.begin = source_info{
-                ctx.lookahead.m_token_begin[0],
-                ctx.lookahead.m_token_begin[1] };
+            else
+                result.begin = detail::lookahead_begin(ctx);
+
+            if (!result.has_token)
+                result.end = result.begin;
         }
 
-        if (!result.has_token)
-            result.end = result.begin;
-
-        if (result.is_ast)
+        /* A node that has no location yet takes the span of `result`. */
+        void locate_node(context& ctx, const value& result)
         {
-            AstBase* node = result.ast;
-            if (node->source_location.source_file == nullptr)
-            {
-                node->source_location.begin_at = AstBase::location_t{
-                    result.begin.row_no,
-                    result.begin.col_no };
-                node->source_location.end_at = AstBase::location_t{
-                    result.end.row_no,
-                    result.end.col_no };
-                node->source_location.source_file = ctx.lex.get_source_path();
-                node->source_location.source_group = ctx.lex.get_source_group();
-            }
+            ast::AstBase* node = result.ast;
+            if (node->source_location.source_file != nullptr)
+                return;
+
+            node->source_location.begin_at = ast::AstBase::location_t{
+                result.begin.row_no, result.begin.col_no };
+            node->source_location.end_at = ast::AstBase::location_t{
+                result.end.row_no, result.end.col_no };
+            node->source_location.source_file = ctx.lex.get_source_path();
+            node->source_location.source_group = ctx.lex.get_source_group();
         }
-        else if (result.tok_type == lex_type::l_error)
+    }
+
+    value located(context& ctx, const value* rhs, size_t rhs_count, ast::AstBase* built)
+    {
+        value result{};
+        result.kind = slot_kind::NODE;
+        result.ast = built;
+
+        set_span(ctx, result, rhs, rhs_count);
+        locate_node(ctx, result);
+        return result;
+    }
+
+    value located(
+        context& ctx, const value* rhs, size_t rhs_count,
+        const std::optional<ast::AstBase*>& built)
+    {
+        if (!built)
         {
             ctx.has_error_node = true;
+            return detail::nothing_at(detail::lookahead_end(ctx));
         }
+
+        return located(ctx, rhs, rhs_count, built.value());
+    }
+
+    value located(context& ctx, const value* rhs, size_t rhs_count, no_node)
+    {
+        value result = detail::nothing_at(source_info{});
+        set_span(ctx, result, rhs, rhs_count);
+        return result;
+    }
+
+    value located(context& ctx, const value* rhs, size_t rhs_count, passed yield)
+    {
+        value result = yield.slot;
+        set_span(ctx, result, rhs, rhs_count);
+
+        // A node of a rule with more than one symbol takes the whole rule.
+        if (rhs_count > 1 && result.kind == slot_kind::NODE)
+            result.ast->source_location.source_file = nullptr;
+
+        if (result.kind == slot_kind::NODE)
+            locate_node(ctx, result);
 
         return result;
     }
 
-    optional<AstBase*> parse_program(lexer& lex, optional<bool*> out_is_incomplete)
+    value located(context& ctx, const value* rhs, size_t rhs_count, kept yield)
+    {
+        value result = yield.slot;
+        set_span(ctx, result, rhs, rhs_count);
+
+        if (result.kind == slot_kind::NODE)
+            locate_node(ctx, result);
+
+        return result;
+    }
+
+    std::optional<ast::AstBase*> reject_token(lexer& lex, wo_pstring_t text)
+    {
+        (void)lex.record_parser_error(
+            lexer::msglevel_t::error,
+            diagnose::lexer::err_unexpected_token{ text->c_str() });
+        return std::nullopt;
+    }
+
+    ast::AstList* empty_list()
+    {
+        return new ast::AstList();
+    }
+
+    optional<ast::AstBase*> parse_program(lexer& lex, optional<bool*> out_is_incomplete)
     {
         context ctx(lex, out_is_incomplete);
 
@@ -132,10 +134,10 @@ namespace parser
         if (!ctx.result_valid || lex.has_error())
             return nullopt;
 
-        if (ctx.result.is_ast)
+        if (ctx.result.kind == slot_kind::NODE)
             return lex.merge_imported_ast_trees(ctx.result.ast);
 
-        if (ctx.result.tok_type == lex_type::l_empty)
+        if (ctx.source_is_empty)
         {
             if (out_is_incomplete.has_value())
                 *out_is_incomplete.value() = true;
@@ -166,17 +168,11 @@ namespace parser
             ctx->lookahead = *peeked;
             ctx->lookahead_valid = true;
 
-            yylval->is_ast = false;
-            yylval->has_token = true;
-            yylval->ast = nullptr;
-            yylval->tok_type = peeked->m_lex_type;
-            yylval->tok_identifier = peeked->m_token_text;
-            yylval->begin = source_info{
-                peeked->m_token_begin[0],
-                peeked->m_token_begin[1] };
-            yylval->end = source_info{
-                peeked->m_token_end[0],
-                peeked->m_token_end[1] };
+            *yylval = value::of_token(
+                peeked->m_lex_type,
+                peeked->m_token_text,
+                source_info{ peeked->m_token_begin[0], peeked->m_token_begin[1] },
+                source_info{ peeked->m_token_end[0], peeked->m_token_end[1] });
 
             if (peeked->m_lex_type == lex_type::l_eof)
             {
@@ -245,18 +241,6 @@ namespace parser
             ctx->lex.get_source_path(),
             diagnose::lexer::err_unexpected_token{ text });
     }
-
 }
-
-    void init_woolang_parser()
-    {
-        init_builder();
-    }
-
-    void shutdown_woolang_parser()
-    {
-        shutdown_builder();
-    }
-}
-
 #endif
+}

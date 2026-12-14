@@ -1,11 +1,12 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <type_traits>
 #include <vector>
 
 #include "wo_ast_base.hpp"
-#include "wo_lang_ast_builder.hpp"
 
 #ifndef WO_DISABLE_COMPILER
 namespace wo
@@ -18,16 +19,49 @@ namespace parser
         size_t col_no;
     };
 
+    enum class slot_kind : uint8_t
+    {
+        ABSENT,
+        TOKEN,
+        NODE,
+    };
+
+    namespace detail
+    {
+        /* The node cast the typed views share. */
+        template<typename T>
+        T* element(ast::AstBase* node)
+        {
+            static_assert(std::is_base_of_v<ast::AstBase, T>);
+
+            wo_assert(
+                dynamic_cast<T*>(node) != nullptr,
+                "The grammar hands a node of the wrong type to this build function.");
+            return static_cast<T*>(node);
+        }
+    }
+
     /* Semantic value carried by the byacc parser stack.
      *
      * This deliberately stays a trivial aggregate: byacc's C skeleton copies
      * stack entries with memcpy/memset, which is only well-defined for
-     * trivially copyable types. */
+     * trivially copyable types. A slot carries exactly one of
+     *   - an AST node,
+     *   - a token (its type and text),
+     *   - nothing: an optional construct that was not written, or a rule
+     *     that yields no node.
+     * Which one a nonterminal carries is fixed by the grammar; the typed views
+     * below hand it to the build functions called from woolang.y. */
     struct value
     {
-        bool is_ast;
+        using node_t = ast::AstBase;
+
+        slot_kind kind;
+
+        /* Location bookkeeping: the span of this slot ends at a real token. */
         bool has_token;
-        ast::AstBase* ast;
+
+        node_t* ast;
         lex_type tok_type;
         wo_pstring_t tok_identifier;
 
@@ -41,11 +75,64 @@ namespace parser
         source_info begin;
         source_info end;
 
-        ::wo::produce to_produce() const
+        /* A token as read by yylex. */
+        static value of_token(
+            lex_type type,
+            wo_pstring_t text,
+            const source_info& begin_at,
+            const source_info& end_at)
         {
-            if (is_ast)
-                return ::wo::produce(ast);
-            return ::wo::produce(::wo::token{tok_type, tok_identifier});
+            value result{};
+            result.kind = slot_kind::TOKEN;
+            result.has_token = true;
+            result.tok_type = type;
+            result.tok_identifier = text;
+            result.begin = begin_at;
+            result.end = end_at;
+            return result;
+        }
+
+        bool is_absent() const
+        {
+            return kind == slot_kind::ABSENT;
+        }
+
+        /* Text of a token slot. */
+        wo_pstring_t text() const
+        {
+            wo_assert(
+                kind == slot_kind::TOKEN && tok_identifier != nullptr,
+                "The grammar hands a slot that is not a token where a token is expected.");
+            return tok_identifier;
+        }
+
+        /* Text of an identifier. */
+        wo_pstring_t identifier() const
+        {
+            wo_assert(
+                tok_type == lex_type::l_identifier,
+                "The grammar hands a token that is not an identifier where an identifier is expected.");
+            return text();
+        }
+
+        /* The node of this slot, which must be a T. */
+        template<typename T = node_t>
+        T* as() const
+        {
+            wo_assert(
+                kind == slot_kind::NODE,
+                "The grammar hands a slot that carries no node where one is expected.");
+            return detail::element<T>(ast);
+        }
+
+        /* The node of this slot, or nullopt when the construct was not written. */
+        template<typename T = node_t>
+        std::optional<T*> maybe() const
+        {
+            if (is_absent())
+                return std::nullopt;
+
+            return as<T>();
         }
     };
 
@@ -58,6 +145,7 @@ namespace parser
             : lex(lex_instance)
             , out_is_incomplete(out_is_incomplete_flag)
             , has_error_node(false)
+            , source_is_empty(false)
             , at_eof(false)
             , lookahead_valid(false)
             , lookahead{}
@@ -66,29 +154,159 @@ namespace parser
         {
         }
 
+        /* Set once a build function has failed. The parse goes on to find
+         * further syntax errors, but no build function is invoked any more. */
         bool has_error_node;
+
+        /* The source contained neither a paragraph nor an expression. */
+        bool source_is_empty;
+
         bool at_eof;
         bool lookahead_valid;
         lexer::peeked_token_t lookahead;
 
         value result;
         bool result_valid;
-
-        std::vector<::wo::produce> reduce_inputs;
     };
 
-    template<typename BuilderT>
-    inline size_t builder_id()
+    namespace detail
     {
-        static const size_t id = ::wo::ast::index<BuilderT>();
-        return id;
+        /* A slot that carries nothing, located at `at`. */
+        inline value nothing_at(const source_info& at)
+        {
+            value result{};
+            result.kind = slot_kind::ABSENT;
+            result.begin = at;
+            result.end = at;
+            return result;
+        }
+
+        /* Where the lookahead begins, which is where an empty rule is deemed
+         * to be; byacc need not have read one. */
+        inline source_info lookahead_begin(const context& ctx)
+        {
+            if (ctx.lookahead_valid)
+                return source_info{
+                    ctx.lookahead.m_token_begin[0],
+                    ctx.lookahead.m_token_begin[1] };
+            return source_info{};
+        }
+
+        inline source_info lookahead_end(const context& ctx)
+        {
+            if (ctx.lookahead_valid)
+                return source_info{
+                    ctx.lookahead.m_token_end[0],
+                    ctx.lookahead.m_token_end[1] };
+            return source_info{};
+        }
+
+        /* A node that is collected into a list: an absent slot or an empty
+         * statement contributes nothing. */
+        inline ast::AstBase* collected(const value& slot)
+        {
+            if (slot.kind != slot_kind::NODE
+                || slot.ast->node_type == ast::AstBase::AST_EMPTY)
+                return nullptr;
+            return slot.ast;
+        }
     }
 
-    /* `rhs_count` values from `rhs` on are the right-hand side of the rule
-     * being reduced, in place on the parser's value stack (see REDUCE in
-     * woolang.y); they stay valid across the builder. */
-    value reduce(size_t builder_index, context& ctx, const value* rhs, size_t rhs_count);
-    value make_empty_token(context& ctx);
+    /* Gives the rule its result: a built node is located at the rule's span,
+     * anything else only records that span. `rhs` are the `yym` values that
+     * end at the top of the parser's value stack (see REDUCE in woolang.y);
+     * they stay valid across the build. */
+    value located(
+        context& ctx, const value* rhs, size_t rhs_count, ast::AstBase* built);
+
+    /* The same for a build that may fail: nullopt once it has recorded its
+     * diagnostic. */
+    value located(
+        context& ctx, const value* rhs, size_t rhs_count,
+        const std::optional<ast::AstBase*>& built);
+
+    /* What a rule yields when it is not a new node. */
+    struct no_node {};
+    struct passed { const value& slot; };  /* takes the whole rule's span */
+    struct kept { const value& slot; };    /* keeps the span it was built with */
+
+    value located(context& ctx, const value* rhs, size_t rhs_count, no_node);
+    value located(context& ctx, const value* rhs, size_t rhs_count, passed yield);
+    value located(context& ctx, const value* rhs, size_t rhs_count, kept yield);
+
+    template<typename Build>
+    value reduce(context& ctx, const value* rhs, size_t rhs_count, Build&& build)
+    {
+        if (ctx.has_error_node)
+            return detail::nothing_at(detail::lookahead_end(ctx));
+
+        return located(ctx, rhs, rhs_count, build());
+    }
+
+    /* A token that can neither begin a paragraph nor be an expression. */
+    std::optional<ast::AstBase*> reject_token(lexer& lex, wo_pstring_t text);
+
+    /* Homogeneous lists travel on the parser stack as AstList nodes, since a
+     * slot cannot hold a container. T names the element type the list is
+     * declared with in woolang.y; an element that is not a T fails the
+     * assertion. A list is read once, by items<T>(). */
+    ast::AstList* empty_list();
+
+    template<typename T = ast::AstBase>
+    ast::AstList* list_of(const value& first)
+    {
+        auto* list = new ast::AstList();
+        if (auto* node = detail::collected(first))
+            list->m_list.push_back(detail::element<T>(node));
+        return list;
+    }
+
+    /* Appends `item` to `list` unless it carries nothing. */
+    template<typename T = ast::AstBase>
+    ast::AstList* appended(const value& list, const value& item)
+    {
+        auto* result = list.as<ast::AstList>();
+        if (auto* node = detail::collected(item))
+            result->m_list.push_back(detail::element<T>(node));
+
+        // Update source location.
+        result->source_location.source_file = nullptr;
+        return result;
+    }
+
+    /* Inserts `item` at the front of `list` unless it carries nothing. */
+    template<typename T = ast::AstBase>
+    ast::AstList* prepended(const value& item, const value& list)
+    {
+        auto* result = list.as<ast::AstList>();
+        if (auto* node = detail::collected(item))
+            result->m_list.insert(result->m_list.begin(), detail::element<T>(node));
+
+        // Update source location.
+        result->source_location.source_file = nullptr;
+        return result;
+    }
+
+    template<typename T = ast::AstBase>
+    std::vector<T*> items(const value& list)
+    {
+        auto* node_list = list.as<ast::AstList>();
+        std::vector<T*> result;
+        result.reserve(node_list->m_list.size());
+        for (auto* node : node_list->m_list)
+            result.push_back(detail::element<T>(node));
+        return result;
+    }
+
+    /* items<T>() of a list that need not have been written. */
+    template<typename T = ast::AstBase>
+    std::optional<std::vector<T*>> maybe_items(const value& list)
+    {
+        if (list.is_absent())
+            return std::nullopt;
+
+        return items<T>(list);
+    }
 
     /* yyparse is emitted by byacc into woolang.tab.inc, which
      * woolang.tab.cpp includes inside namespace wo::parser; yylex and
@@ -101,9 +319,5 @@ namespace parser
         lexer& lex,
         std::optional<bool*> out_is_incomplete = std::nullopt);
 }
-
-    /* Kept for the existing wo_init / wo_shutdown call sites. */
-    void init_woolang_parser();
-    void shutdown_woolang_parser();
-}
 #endif
+}

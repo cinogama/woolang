@@ -8,9 +8,11 @@
  *
  * The standard headers are included here first: the generated skeleton
  * includes <stdlib.h>/<string.h> (and <stdio.h> under YYDEBUG) itself, and
- * those nested includes must be no-ops inside the namespace.
+ * those nested includes must be no-ops inside the namespace. For the same
+ * reason the grammar's prologue, which lands inside that namespace too, only
+ * includes wo_lang_ast_builder.hpp: this file has included it first.
  */
-#include "wo_lang_parser.hpp"
+#include "wo_lang_ast_builder.hpp"
 
 #include <stdio.h>
 #include <stdlib.h>

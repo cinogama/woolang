@@ -169,7 +169,7 @@ WO_API void wo_init(
     } while (0)
 
 /**
- * @brief Shut down the woolang runtime and run a cleanup callback.
+ * @brief Shut down the woolang runtime.
  */
 WO_API void wo_finish(void);
 

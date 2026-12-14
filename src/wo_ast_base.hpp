@@ -1,8 +1,8 @@
 #pragma once
 /*
  * Base AST types shared by the generated (byacc) parser and the AST builders:
- * AstAllocator / AstBase / AstList, the semantic value `produce`, `token`,
- * and the shared empty node `AstEmpty`.
+ * AstAllocator / AstBase / AstList, the `token` a terminal carries, and the
+ * empty statement node `AstEmpty`.
  *
  * The former hand-written LR(1) grammar/table machinery has been removed;
  * the active parser is generated from `src/woolang.y` (see wo_lang_parser.hpp).
@@ -384,93 +384,13 @@ namespace wo
         return os;
     }
 
-    struct produce
-    {
-        std::variant<ast::AstBase*, token> m_token_or_ast;
-        produce(ast::AstBase* ast)
-        {
-            m_token_or_ast = ast;
-        }
-        produce(const token& token)
-        {
-            m_token_or_ast = token;
-        }
-
-        produce() = default;
-        produce(const produce&) = default;
-        produce(produce&&) = default;
-        produce& operator = (const produce&) = default;
-        produce& operator = (produce&&) = default;
-
-        bool is_ast() const
-        {
-            return std::holds_alternative<ast::AstBase*>(m_token_or_ast);
-        }
-        bool is_token() const
-        {
-            return std::holds_alternative<token>(m_token_or_ast);
-        }
-        const token& read_token() const
-        {
-            if (!is_token())
-                wo_error("read_token() called on an ast node.");
-            return std::get<token>(m_token_or_ast);
-        }
-        ast::AstBase* read_ast() const
-        {
-            if (!is_ast())
-                wo_error("read_ast() called on a token.");
-
-            return std::get<ast::AstBase*>(m_token_or_ast);
-        }
-        ast::AstBase* read_ast(ast::AstBase::node_type_t required) const
-        {
-            auto* ast_node = read_ast();
-            if (required != ast_node->node_type)
-                wo_error("read_ast() called on a wrong type of ast node.");
-
-            return ast_node;
-        }
-        ast::AstBase* read_ast_value() const
-        {
-            auto* ast_node = read_ast();
-            if (ast_node->node_type < ast::AstBase::AST_VALUE_begin || ast_node->node_type >= ast::AstBase::AST_VALUE_end)
-                wo_error("read_ast_value() called on a wrong type of ast node.");
-
-            return ast_node;
-        }
-        ast::AstBase* read_ast_pattern() const
-        {
-            auto* ast_node = read_ast();
-            if (ast_node->node_type < ast::AstBase::AST_PATTERN_begin || ast_node->node_type >= ast::AstBase::AST_PATTERN_end)
-                wo_error("read_ast_pattern() called on a wrong type of ast node.");
-
-            return ast_node;
-        }
-    };
-
+    /* An empty statement or block, `;` or `{}`: the body of a sentence that
+     * takes one when nothing is written in it. Lists drop it (see
+     * parser::list_of), so it never stands between other sentences. */
     struct AstEmpty : public ast::AstBase
     {
-        /* Shared node for empty/optional constructs; list builders skip it. */
-
         AstEmpty() : AstBase(AST_EMPTY)
         {
-        }
-
-        static bool is_empty(const produce& p)
-        {
-            if (p.is_ast())
-            {
-                if (p.read_ast()->node_type == AST_EMPTY)
-                    return true;
-            }
-            if (p.is_token())
-            {
-                if (p.read_token().type == lex_type::l_empty)
-                    return true;
-            }
-
-            return false;
         }
 
         virtual AstBase* make_dup(std::optional<AstBase*> exist_instance, ContinuesList& out_continues) const override final

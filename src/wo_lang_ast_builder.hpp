@@ -1,262 +1,309 @@
 #pragma once
 
-#include "wo_meta.hpp"
+#include "wo_lang_parser.hpp"
 #include "wo_lang_ast.hpp"
 
 namespace wo
 {
 #ifndef WO_DISABLE_COMPILER
+    /* The build functions called from the actions in woolang.y, one per kind
+     * of rule. Their parameters are the typed views of the right-hand side
+     * (`as<T>()`, `maybe<T>()`, `items<T>()`, ...), so nothing in here checks
+     * what the grammar already knows. A construct that need not be written is
+     * a `std::optional`; a build that can fail returns one, after recording
+     * its diagnostic. */
     namespace ast
     {
-        void init_builder();
-        void shutdown_builder();
+        using accessc_attrib = AstDeclareAttribue::accessc_attrib;
+        using lifecycle_attrib = AstDeclareAttribue::lifecycle_attrib;
+        using external_attrib = AstDeclareAttribue::external_attrib;
+        using template_params_t = std::vector<AstTemplateParam*>;
+        using template_arguments_t = std::vector<AstTemplateArgument*>;
 
-        struct astnode_builder
+        ///////////////////////////////////////////////////////////////////////
+        // Views of the slots the generic ones in wo_lang_parser.hpp cannot name.
+
+        /* The access modifier an ACCESS_MODIFIER_MAY_EMPTY carries. */
+        std::optional<accessc_attrib> access_modifier(const parser::value& modifier);
+
+        /* The names a list of identifiers carries. */
+        std::vector<wo_pstring_t> names(const parser::value& identifiers);
+
+        /* A written block is `{ ... }`, a scope, or `{}`, an empty statement. */
+        AstBase* block_content(const parser::value& block);
+
+        /* The namespace a `type ... { ... }` declares its members in; `;` and
+         * `{}` declare none. */
+        std::optional<AstScope*> type_block(const parser::value& block);
+
+        /* `typeof(T)::a::b`: the type to look in, and the names after it. */
+        struct type_scoped_path
         {
-            using ast_basic = wo::ast::AstBase;
-            using inputs_t = std::vector<::wo::produce>;
-            using builder_func_t = std::function<::wo::produce(lexer&, const inputs_t&)>;
-
-            virtual ~astnode_builder() = default;
-            static ::wo::produce build(lexer&, const inputs_t&)
-            {
-                wo_assert(false, "");
-                return nullptr;
-            }
+            AstTypeHolder* from_type;
+            std::vector<wo_pstring_t> names;
         };
 
-        inline std::unordered_map<size_t, size_t> _registed_builder_function_id_list;
-        inline std::vector<astnode_builder::builder_func_t> _registed_builder_function;
+        type_scoped_path type_scoped_path_of(const parser::value& path);
 
-        template <typename T>
-        size_t _register_builder()
+        /* A parameter list: its parameters, and whether `...` closed it. */
+        struct function_parameters
         {
-            static_assert(std::is_base_of<astnode_builder, T>::value);
-            _registed_builder_function.push_back(T::build);
-            return _registed_builder_function.size();
-        }
-
-        template <typename T>
-        size_t index()
-        {
-            size_t idx = _registed_builder_function_id_list[meta::type_hash<T>];
-            wo_assert(idx != 0);
-            return idx;
-        }
-
-        inline astnode_builder::builder_func_t get_builder(size_t idx)
-        {
-            wo_assert(idx != 0);
-            return _registed_builder_function[idx - 1];
-        }
-    }
-
-#define WO_NEED_TOKEN(ID)           input[(ID)].read_token()
-#define WO_NEED_AST(ID)             input[(ID)].read_ast()
-#define WO_NEED_AST_TYPE(ID, TYPE)  input[(ID)].read_ast(TYPE)
-#define WO_NEED_AST_VALUE(ID)       static_cast<AstValueBase*>(input[(ID)].read_ast_value())
-#define WO_NEED_AST_PATTERN(ID)     static_cast<AstPatternBase*>(input[(ID)].read_ast_pattern())
-#define WO_IS_TOKEN(ID)             input[(ID)].is_token()
-#define WO_IS_AST(ID)               input[(ID)].is_ast()
-#define WO_IS_EMPTY(ID)             AstEmpty::is_empty(input[(ID)])
-
-    namespace ast
-    {
-        template <size_t pass_idx>
-        struct pass_direct : public astnode_builder
-        {
-            static ::wo::produce build(lexer&, const inputs_t& input)
-            {
-                auto& token_or_ast = input[pass_idx];
-                if (input.size() > 1 && token_or_ast.is_ast())
-                {
-                    AstBase* ast = token_or_ast.read_ast();
-                    ast->source_location.source_file = nullptr;
-                }
-                return token_or_ast;
-            }
+            std::vector<AstFunctionParameterDeclare*> items;
+            bool is_variadic;
         };
 
-        template <size_t pass_idx>
-        struct pass_direct_keep_source_location : public astnode_builder
-        {
-            static ::wo::produce build(lexer&, const inputs_t& input)
-            {
-                return input[pass_idx];
-            }
-        };
+        /* A parameter that follows `...` is reported and kept. */
+        function_parameters parameters(lexer& lex, const parser::value& list);
 
-        template <size_t first_node>
-        struct pass_create_list : public astnode_builder
-        {
-            static ::wo::produce build(lexer&, const inputs_t& input)
-            {
-                AstList* result = new AstList();
-                if (first_node < input.size() && !WO_IS_EMPTY(first_node))
-                {
-                    result->m_list.push_back(WO_NEED_AST(first_node));
-                }
+        ///////////////////////////////////////////////////////////////////////
+        // Sentences
 
-                return result;
-            }
-        };
+        /* `;`, `{}`: kept where it is a body on its own, dropped from lists. */
+        AstEmpty* empty_statement();
 
-        struct pass_repl_expression : public astnode_builder
-        {
-            static ::wo::produce build(lexer&, const inputs_t& input)
-            {
-                return new AstEchoForREPL(WO_NEED_AST_VALUE(0));
-            }
-        };
+        /* The body of a sentence that takes one: a block as written, or the
+         * single sentence wrapped in one. */
+        AstScope* as_block(AstBase* sentence);
 
-        template <size_t from, size_t to_list>
-        struct pass_append_list : public astnode_builder
-        {
-            static_assert(from != to_list, "from and to_list should not be the same");
+        AstEchoForREPL* build_echo_for_repl(AstValueBase* expression);
+        AstLabeled* build_labeled(wo_pstring_t label, AstBase* loop);
+        AstBreak* build_break(std::optional<wo_pstring_t> label);
+        AstContinue* build_continue(std::optional<wo_pstring_t> label);
+        AstReturn* build_return(std::optional<AstValueBase*> value);
+        AstDefer* build_defer(AstScope* body);
+        AstIf* build_if(
+            AstValueBase* condition, AstBase* body, std::optional<AstBase*> else_body);
+        AstWhile* build_while(AstValueBase* condition, AstScope* body);
+        AstFor* build_for(
+            std::optional<AstBase*> initial,
+            std::optional<AstValueBase*> condition,
+            std::optional<AstValueBase*> step,
+            AstScope* body);
+        AstForeach* build_foreach(AstPatternBase* pattern, AstValueBase* container, AstScope* body);
+        AstMatch* build_match(AstValueBase* value, std::vector<AstMatchCase*> cases);
+        AstMatchCase* build_match_case(AstPatternBase* pattern, AstScope* body);
 
-            static ::wo::produce build(lexer&, const inputs_t& input)
-            {
-                AstList* list = static_cast<AstList*>(WO_NEED_AST_TYPE(to_list, AstBase::AST_LIST));
-                if (!WO_IS_EMPTY(from))
-                {
-                    if constexpr (from < to_list)
-                        list->m_list.insert(list->m_list.begin(), WO_NEED_AST(from));
-                    else
-                        list->m_list.push_back(WO_NEED_AST(from));
-                }
+        ///////////////////////////////////////////////////////////////////////
+        // Declarations
 
-                // Update source location.
-                list->source_location.source_file = nullptr;
-                return list;
-            }
-        };
+        /* `import a::b;` parses the file unless this lexer has already linked
+         * it in. It leaves an empty statement, which the lists drop. */
+        std::optional<AstBase*> build_import(lexer& lex, AstList* path, bool export_imports);
+        AstUsingNamespace* build_using_namespace(
+            lexer& lex, const std::vector<AstToken*>& namespaces);
+        AstNamespace* build_namespace(std::vector<wo_pstring_t> names, AstBase* content);
 
-        template <size_t idx>
-        struct pass_sentence_block : public astnode_builder
-        {
-            static ::wo::produce build(lexer&, const inputs_t& input)
-            {
-                auto* node = WO_NEED_AST(idx);
-                if (node->node_type == AstBase::AST_SCOPE)
-                    return node;
+        /* `type Name: Base { ... }` is the type followed by a namespace of the
+         * same name, which is left out when no block is written. */
+        AstList* build_type_declaration(AstTypeDeclare* type, std::optional<AstScope*> block);
+        AstTypeDeclare* build_type_declare(
+            std::optional<AstDeclareAttribue*> attribute,
+            wo_pstring_t name,
+            std::optional<template_params_t> template_params,
+            std::optional<accessc_attrib> construct_access,
+            AstTypeHolder* base);
+        AstAliasTypeDeclare* build_alias_type(
+            std::optional<AstDeclareAttribue*> attribute,
+            wo_pstring_t name,
+            std::optional<template_params_t> template_params,
+            AstTypeHolder* target);
+        AstAliasValueDeclare* build_alias_value(
+            std::optional<AstDeclareAttribue*> attribute,
+            wo_pstring_t name,
+            std::optional<template_params_t> template_params,
+            AstIdentifier* target);
 
-                return new AstScope(node);
-            }
-        };
+        AstEnumItem* build_enum_item(
+            std::optional<accessc_attrib> access, wo_pstring_t name,
+            std::optional<AstValueBase*> value);
+        AstEnumDeclare* build_enum_declare(
+            std::optional<AstDeclareAttribue*> attribute,
+            std::optional<accessc_attrib> construct_access,
+            AstToken* name,
+            std::vector<AstEnumItem*> items);
+        AstUnionItem* build_union_item(
+            std::optional<accessc_attrib> access, wo_pstring_t label,
+            std::optional<AstTypeHolder*> type);
+        AstUnionDeclare* build_union_declare(
+            std::optional<AstDeclareAttribue*> attribute,
+            std::optional<accessc_attrib> construct_access,
+            AstToken* name,
+            std::optional<template_params_t> template_params,
+            std::vector<AstUnionItem*> items);
 
-#define WO_AST_BUILDER(NAME)                            \
-struct NAME : public astnode_builder                    \
-{                                                       \
-    static ::wo::produce build(                      \
-        lexer& lex,                                     \
-        const ast::astnode_builder::inputs_t& input);   \
-}
+        /* One modifier as written; DECL_ATTRIBUTE merges them into one. */
+        AstDeclareAttribue* build_declare_attribute(lifecycle_attrib lifecycle);
+        AstDeclareAttribue* build_declare_attribute(external_attrib external);
+        AstDeclareAttribue* build_declare_attribute(accessc_attrib access);
+        std::optional<AstBase*> merge_declare_attributes(
+            lexer& lex, AstDeclareAttribue* attribute, AstDeclareAttribue* modifier);
 
-        WO_AST_BUILDER(pass_mark_label);
-        WO_AST_BUILDER(pass_import_files);
-        WO_AST_BUILDER(pass_using_namespace);
-        WO_AST_BUILDER(pass_empty);
-        WO_AST_BUILDER(pass_token);
-        WO_AST_BUILDER(pass_useless_token);
-        WO_AST_BUILDER(pass_enum_item_create);
-        WO_AST_BUILDER(pass_enum_finalize);
-        WO_AST_BUILDER(pass_namespace);
-        WO_AST_BUILDER(pass_type_declare);
-        WO_AST_BUILDER(pass_type_declare_namespace);
-        WO_AST_BUILDER(pass_alias_type_as);
-        WO_AST_BUILDER(pass_alias_value_as);
-        WO_AST_BUILDER(pass_build_where_constraint);
-        WO_AST_BUILDER(pass_func_def_named);
-        WO_AST_BUILDER(pass_func_def_oper);
-        WO_AST_BUILDER(pass_func_lambda_ml);
-        WO_AST_BUILDER(pass_func_lambda);
-        WO_AST_BUILDER(pass_break);
-        WO_AST_BUILDER(pass_break_label);
-        WO_AST_BUILDER(pass_continue);
-        WO_AST_BUILDER(pass_continue_label);
-        WO_AST_BUILDER(pass_return);
-        WO_AST_BUILDER(pass_return_value);
-        WO_AST_BUILDER(pass_return_lambda);
-        WO_AST_BUILDER(pass_if);
-        WO_AST_BUILDER(pass_while);
-        WO_AST_BUILDER(pass_for_defined);
-        WO_AST_BUILDER(pass_for_expr);
-        WO_AST_BUILDER(pass_foreach);
-        WO_AST_BUILDER(pass_mark_mut);
-        WO_AST_BUILDER(pass_mark_immut);
-        WO_AST_BUILDER(pass_typeof);
-        WO_AST_BUILDER(pass_underlying);
-        WO_AST_BUILDER(pass_build_identifier_typeof);
-        WO_AST_BUILDER(pass_build_identifier_normal);
-        WO_AST_BUILDER(pass_build_identifier_global);
-        WO_AST_BUILDER(pass_type_nil);
-        WO_AST_BUILDER(pass_type_func);
-        WO_AST_BUILDER(pass_type_struct_field);
-        WO_AST_BUILDER(pass_type_struct);
-        WO_AST_BUILDER(pass_type_from_identifier);
-        WO_AST_BUILDER(pass_type_tuple);
-        WO_AST_BUILDER(pass_type_mutable);
-        WO_AST_BUILDER(pass_type_immutable);
-        WO_AST_BUILDER(pass_attribute);
-        WO_AST_BUILDER(pass_attribute_append);
-        WO_AST_BUILDER(pass_pattern_for_assign);
-        WO_AST_BUILDER(pass_reverse_vardef);
-        WO_AST_BUILDER(pass_func_argument);
-        WO_AST_BUILDER(pass_do_void_cast);
-        WO_AST_BUILDER(pass_assign_operation);
-        WO_AST_BUILDER(pass_binary_operation);
-        WO_AST_BUILDER(pass_literal);
-        WO_AST_BUILDER(pass_literal_char);
-        WO_AST_BUILDER(pass_typeid);
-        WO_AST_BUILDER(pass_typeid_with_expr);
-        WO_AST_BUILDER(pass_unary_operation);
-        WO_AST_BUILDER(pass_variable);
-        WO_AST_BUILDER(pass_cast_type);
-        WO_AST_BUILDER(pass_format_finish);
-        WO_AST_BUILDER(pass_format_cast_string);
-        WO_AST_BUILDER(pass_format_connect);
-        WO_AST_BUILDER(pass_build_bind_monad);
-        WO_AST_BUILDER(pass_build_map_monad);
-        WO_AST_BUILDER(pass_normal_function_call);
-        WO_AST_BUILDER(pass_directly_function_call);
-        WO_AST_BUILDER(pass_directly_function_call_append_arguments);
-        WO_AST_BUILDER(pass_inverse_function_call);
-        WO_AST_BUILDER(pass_union_item);
-        WO_AST_BUILDER(pass_union_item_constructor);
-        WO_AST_BUILDER(pass_union_declare);
-        WO_AST_BUILDER(pass_union_pattern_identifier_or_takeplace);
-        WO_AST_BUILDER(pass_union_pattern_contain_element);
-        WO_AST_BUILDER(pass_match_union_case);
-        WO_AST_BUILDER(pass_match);
-        WO_AST_BUILDER(pass_pattern_identifier_or_takepace);
-        WO_AST_BUILDER(pass_pattern_mut_identifier_or_takepace);
-        WO_AST_BUILDER(pass_pattern_identifier_or_takepace_with_template);
-        WO_AST_BUILDER(pass_pattern_mut_identifier_or_takepace_with_template);
-        WO_AST_BUILDER(pass_pattern_tuple);
-        WO_AST_BUILDER(pass_variable_define_item);
-        WO_AST_BUILDER(pass_variable_defines);
-        WO_AST_BUILDER(pass_conditional_expression);
-        WO_AST_BUILDER(pass_check_type_assert);
-        WO_AST_BUILDER(pass_check_type_is);
-        WO_AST_BUILDER(pass_struct_member_init_pair);
-        WO_AST_BUILDER(pass_struct_instance);
-        WO_AST_BUILDER(pass_array_instance);
-        WO_AST_BUILDER(pass_vec_instance);
-        WO_AST_BUILDER(pass_dict_instance);
-        WO_AST_BUILDER(pass_map_instance);
-        WO_AST_BUILDER(pass_tuple_instance);
-        WO_AST_BUILDER(pass_dict_field_init_pair);
-        WO_AST_BUILDER(pass_index_operation_regular);
-        WO_AST_BUILDER(pass_index_operation_member);
-        WO_AST_BUILDER(pass_expand_arguments);
-        WO_AST_BUILDER(pass_variadic_arguments_pack);
-        WO_AST_BUILDER(pass_extern);
-        WO_AST_BUILDER(pass_defer);
-        WO_AST_BUILDER(pass_func_def_extn);
-        WO_AST_BUILDER(pass_func_def_extn_oper);
-        WO_AST_BUILDER(pass_create_template_argument);
-        WO_AST_BUILDER(pass_create_template_param);
-#undef WO_AST_BUILDER
+        ///////////////////////////////////////////////////////////////////////
+        // Functions
+
+        AstToken* written_name(wo_pstring_t name);
+        AstToken* variadic_marker();
+        AstFunctionParameterDeclare* build_parameter(
+            AstPatternBase* pattern, std::optional<AstTypeHolder*> type);
+        AstExternInformation* build_extern_information(
+            AstValueBase* symbol, std::optional<AstValueBase*> library);
+
+        /* `func f(...) {}` defines the variable `f`; an overload defines the
+         * variable its operator is named after. */
+        AstVariableDefines* build_function_define(
+            std::optional<AstDeclareAttribue*> attribute,
+            AstToken* name,
+            std::optional<template_params_t> template_params,
+            function_parameters parameters,
+            std::optional<AstTypeHolder*> return_type,
+            std::optional<AstWhereConstraints*> where,
+            AstBase* body);
+        AstVariableDefines* build_extern_function(
+            AstExternInformation* extern_from,
+            std::optional<AstDeclareAttribue*> attribute,
+            AstToken* name,
+            std::optional<template_params_t> template_params,
+            function_parameters parameters,
+            AstTypeHolder* return_type,
+            std::optional<AstWhereConstraints*> where);
+        AstValueFunction* build_lambda(
+            std::optional<template_params_t> template_params,
+            function_parameters parameters,
+            std::optional<AstTypeHolder*> return_type,
+            std::optional<AstWhereConstraints*> where,
+            AstBase* body);
+        /* `\params = expression where ...;`: the definitions are evaluated
+         * before the expression, in the order they are written. */
+        AstValueFunction* build_expression_lambda(
+            std::optional<template_params_t> template_params,
+            function_parameters parameters,
+            AstScope* expression,
+            std::optional<AstVariableDefines*> where_definitions);
+        AstVariableDefines* build_reversed_variable_defines(
+            std::vector<AstVariableDefineItem*> definitions);
+        AstWhereConstraints* build_where_constraints(std::vector<AstValueBase*> constraints);
+
+        ///////////////////////////////////////////////////////////////////////
+        // Variables
+
+        AstVariableDefineItem* build_variable_define(AstPatternBase* pattern, AstValueBase* value);
+        AstVariableDefines* build_variable_defines(
+            std::optional<AstDeclareAttribue*> attribute,
+            std::vector<AstVariableDefineItem*> definitions);
+
+        ///////////////////////////////////////////////////////////////////////
+        // Patterns
+
+        /* `_` without template parameters is the placeholder. */
+        AstPatternBase* build_single_pattern(
+            bool is_mutable, wo_pstring_t name,
+            std::optional<template_params_t> template_params);
+        AstPatternTuple* build_tuple_pattern(std::vector<AstPatternBase*> fields);
+        AstPatternBase* build_union_pattern(wo_pstring_t tag, std::optional<AstPatternBase*> field);
+
+        /* The left side of an assignment: a variable or an index. */
+        AstPatternBase* build_assign_pattern(AstValueBase* lvalue);
+
+        ///////////////////////////////////////////////////////////////////////
+        // Names and templates
+
+        /* `a::b::c`, `::a::b::c` or `typeof(T)::a::b::c`: the last name is the
+         * one looked up, the others its scope. */
+        AstIdentifier* build_scoped_identifier(
+            std::vector<wo_pstring_t> path, bool from_global,
+            std::optional<template_arguments_t> template_arguments);
+        AstIdentifier* build_type_scoped_identifier(
+            type_scoped_path path,
+            std::optional<template_arguments_t> template_arguments);
+        AstIdentifier* build_nil_identifier();
+        AstTemplateArgument* build_type_template_argument(AstTypeHolder* type);
+        AstTemplateArgument* build_value_template_argument(AstValueBase* value);
+        AstTemplateParam* build_template_param(wo_pstring_t name, std::optional<AstTypeHolder*> marked_type);
+
+        ///////////////////////////////////////////////////////////////////////
+        // Types
+
+        AstTypeHolder* build_type_from_name(AstIdentifier* name);
+        AstTypeHolder* build_typeof_type(AstValueBase* expression);
+        AstTypeHolder* build_underlying_type(AstTypeHolder* type);
+        AstTypeHolder* mark_mutable_type(AstTypeHolder* type);
+        AstTypeHolder* mark_immutable_type(AstTypeHolder* type);
+        AstStructFieldDefine* build_struct_field(
+            std::optional<accessc_attrib> access, wo_pstring_t name, AstTypeHolder* type);
+
+        /* Both fail on a type that follows `...`. */
+        std::optional<AstBase*> build_function_type(
+            lexer& lex, AstList* parameter_types, AstTypeHolder* return_type);
+        std::optional<AstBase*> build_tuple_type(lexer& lex, AstList* fields);
+
+        /* Fails on a repeated field name. */
+        std::optional<AstBase*> build_struct_type(lexer& lex, std::vector<AstStructFieldDefine*> fields);
+
+        ///////////////////////////////////////////////////////////////////////
+        // Values
+
+        AstValueLiteral* build_integer_literal(wo_pstring_t text);
+        AstValueLiteral* build_handle_literal(wo_pstring_t text);
+        AstValueLiteral* build_real_literal(wo_pstring_t text);
+        AstValueLiteral* build_string_literal(wo_pstring_t text);
+        AstValueLiteral* build_nil_literal();
+        AstValueLiteral* build_bool_literal(bool value);
+        AstValueTypeCast* build_char_literal(wo_pstring_t text);
+        AstValueVariadicArgumentsPack* build_variadic_pack();
+        AstValueVariable* build_variable(AstIdentifier* name);
+        AstValueTypeid* build_typeid_type(AstTypeHolder* type);
+        AstValueTypeid* build_typeid_expression(AstValueBase* expression);
+
+        AstValueMarkAsMutable* build_mark_mutable(AstValueBase* value);
+        AstValueMarkAsImmutable* build_mark_immutable(AstValueBase* value);
+        AstValueDoAsVoid* build_do_as_void(AstValueBase* value);
+        AstValueTribleOperator* build_conditional(
+            AstValueBase* condition, AstValueBase* true_value, AstValueBase* false_value);
+        AstValueAssign* build_assign(
+            AstValueAssign::assign_type type, bool valued,
+            AstPatternBase* place, AstValueBase* right);
+        AstValueBinaryOperator* build_binary_operator(
+            AstValueBinaryOperator::operator_type type,
+            AstValueBase* left, AstValueBase* right);
+        AstValueUnaryOperator* build_unary_operator(
+            AstValueUnaryOperator::operator_type type, AstValueBase* operand);
+        AstValueTypeCast* build_type_cast(AstValueBase* value, AstTypeHolder* type);
+        AstValueTypeCheckIs* build_type_check_is(AstValueBase* value, AstTypeHolder* type);
+        AstValueTypeCheckAssert* build_type_check_assert(AstValueBase* value, AstTypeHolder* type);
+        AstFakeValueUnpack* build_unpack(AstValueBase* value);
+        AstValueIndex* build_index(AstValueBase* container, AstValueBase* index);
+
+        AstValueFunctionCall* build_function_call(
+            AstValueBase* function, std::vector<AstValueBase*> arguments);
+        /* `a -> f` and `a |> f` call `f(a, ...)`; the arguments of a call
+         * that follows are appended. */
+        AstValueFunctionCall* build_direct_call(AstValueBase* first_argument, AstValueBase* function);
+        AstValueFunctionCall* append_call_arguments(
+            AstValueFunctionCall* call, std::vector<AstValueBase*> arguments);
+        /* `f(a) <| b` makes `b` the first argument. */
+        AstValueFunctionCall* build_inverse_call(AstValueBase* function, AstValueBase* argument);
+        /* `x =>> f` is `bind(x, f)`, `x ->> f` is `map(x, f)`. */
+        AstValueFunctionCall* build_bind_monad(AstValueBase* value, AstValueBase* function);
+        AstValueFunctionCall* build_map_monad(AstValueBase* value, AstValueBase* function);
+
+        AstValueArrayOrVec* build_array_literal(std::vector<AstValueBase*> elements, bool is_vec);
+        AstValueTuple* build_tuple_literal(std::vector<AstValueBase*> elements);
+        AstValueDictOrMap* build_map_literal(std::vector<AstKeyValuePair*> pairs, bool is_map);
+        /* A key is a one-element array: `[k] = v`. */
+        std::optional<AstBase*> build_key_value(lexer& lex, AstValueArrayOrVec* key, AstValueBase* value);
+        AstStructFieldValuePair* build_field_value(wo_pstring_t member, AstValueBase* value);
+        /* Fails on a repeated member. */
+        std::optional<AstBase*> build_struct_literal(
+            lexer& lex, std::optional<AstTypeHolder*> type,
+            std::vector<AstStructFieldValuePair*> fields);
+
+        /* `F"..{a}..{b}.."`: every expression is cast to string and the
+         * pieces are added up left to right. */
+        AstValueBase* build_format_string(
+            AstValueLiteral* begin, AstValueBase* expression, AstValueLiteral* end);
+        AstValueBase* build_format_cast(AstValueBase* expression);
+        AstValueBase* build_format_concat(
+            AstValueBase* ahead, AstValueLiteral* piece, AstValueBase* expression);
     }
 #endif
 }
