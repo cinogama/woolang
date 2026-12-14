@@ -319,7 +319,7 @@ int main(int argc, char** argv)
     if (!driver_parse_option(argc, argv, &opts))
     {
         driver_show_banner();
-        wo_finish(nullptr, nullptr);
+        wo_finish();
         return EXIT_OK;
     }
 
@@ -327,7 +327,7 @@ int main(int argc, char** argv)
     {
         // No source file (or -repl requested): enter REPL mode.
         int repl_ret = driver_run_repl();
-        wo_finish(nullptr, nullptr);
+        wo_finish();
         return repl_ret;
     }
 
@@ -360,6 +360,6 @@ int main(int argc, char** argv)
         woort_codeenv_drop(cenv);
     }
 
-    wo_finish(nullptr, nullptr);
+    wo_finish();
     return ret;
 }
