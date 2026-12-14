@@ -135,10 +135,10 @@ void wo_print_compiler_help(void)
 }
 
 #undef wo_finish
-void wo_finish(void(*do_after_shutdown)(void*), void* custom_data)
+void wo_finish(void)
 {
     builtin_macro_lib_shutdown();
-    woodyn::shutdown_woort_dynamically(do_after_shutdown, custom_data);
+    woodyn::shutdown_woort_dynamically();
 
     wstring_pool::shutdown_global_str_pool();
 

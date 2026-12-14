@@ -412,6 +412,13 @@ namespace wo::woodyn
         woort_init(argc, argv);
 #endif
 
+        // Woolang need IRv2-API, 1.0.9.1 is required.
+        if (woort_version_int() < 0x0001'0000'0009'0001)
+        {
+            fprintf(stderr, "The WooRT version is lower than 1.0.9.1, unsupported.\n");
+            abort();
+        }
+
         // Publish this library under the reserved "libwoo_woodyn" name so
         // that woort_dylib_load("libwoo_woodyn", ...) issued by woodyn
         // consumers (the proxy variant of wo.h) resolves against the
@@ -419,7 +426,7 @@ namespace wo::woodyn
         register_libwoo_woodyn();
     }
 
-    void shutdown_woort_dynamically(void(*do_after_shutdown)(void*), void* custom_data)
+    void shutdown_woort_dynamically()
     {
         // Drop the "libwoo_woodyn" registration before woort tears down
         // its dylib registry. WOORT_DYLIB_UNREF only decrements the
@@ -427,10 +434,10 @@ namespace wo::woodyn
         // release it while woort unloads them next, so the fake dies
         // with its last user.
         unregister_libwoo_woodyn();
-
+        
 #ifdef WOODYN_WOORT
         woodyn_woort_leave();
-        s_woort_functions.m_shutdown(do_after_shutdown, custom_data);
+        s_woort_functions.m_shutdown();
 
         if (s_loaded_os_dylib != nullptr)
         {
@@ -438,7 +445,7 @@ namespace wo::woodyn
             s_loaded_os_dylib = nullptr;
         }
 #else
-        woort_shutdown(do_after_shutdown, custom_data);
+        woort_shutdown();
 #endif
     }
 }

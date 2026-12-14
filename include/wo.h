@@ -124,7 +124,7 @@ typedef void (*wo_dylib_unloader_t)(void* lib);
 #endif
 
 typedef void (*wo_woort_init_func_t)(int, char**);
-typedef void (*wo_woort_shutdown_func_t)(void(*)(void*), void*);
+typedef void (*wo_woort_shutdown_func_t)(void);
 typedef const char* (*wo_woort_env_locale_name_f_t)(void);
 typedef woort_Dylib* (*wo_woort_dylib_load_f_t)(
     const char*, const char*, const char*, bool);
@@ -170,17 +170,14 @@ WO_API void wo_init(
 
 /**
  * @brief Shut down the woolang runtime and run a cleanup callback.
- *
- * @param do_after_shutdown  Optional callback invoked after shutdown is complete.
- * @param custom_data        User data passed to the callback.
  */
-WO_API void wo_finish(void (*do_after_shutdown)(void*), void* custom_data);
+WO_API void wo_finish(void);
 
-#define wo_finish(do_after_shutdown, custom_data)   \
+#define wo_finish()   \
     do                                              \
     {                                               \
         _wo_shutdown_woodyn();                      \
-        wo_finish(do_after_shutdown, custom_data);  \
+        wo_finish();  \
     } while (0)
 
 /* ========== Compiler Options Help API ========== */
