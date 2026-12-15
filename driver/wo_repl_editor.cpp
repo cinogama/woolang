@@ -108,13 +108,13 @@ const char* color_for_token(wo_lspv2_lexer_token t)
     case WO_LSPV2_TOKEN_BIND_MONAD:
     case WO_LSPV2_TOKEN_MAP_MONAD:
     case WO_LSPV2_TOKEN_QUESTION:
+    case WO_LSPV2_TOKEN_TEMPLATE_USING_BEGIN:
         return WOORT_ANSI_CLY;
 
     // Punctuation / delimiters: gray.
     case WO_LSPV2_TOKEN_SEMICOLON:
     case WO_LSPV2_TOKEN_COMMA:
     case WO_LSPV2_TOKEN_SCOPEING:
-    case WO_LSPV2_TOKEN_TEMPLATE_USING_BEGIN:
     case WO_LSPV2_TOKEN_TYPEMARK:
     case WO_LSPV2_TOKEN_INDEX_POINT:
     case WO_LSPV2_TOKEN_DOUBLE_INDEX_POINT:
