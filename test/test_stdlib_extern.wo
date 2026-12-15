@@ -137,6 +137,28 @@ namespace test_stdlib_extern
         test_assure(exe_path != "");
     }
     
+    func test_unsafe_cast_to_nothing_rejected()
+    {
+        // unsafe::cast 到 nothing 会生成错误的运行时代码，由 std 的 where 约束禁止。
+        test::expect_compile_error_contains(
+            "unsafe_cast_to_nothing_rejected",
+            @"import pkg::std;
+              func cast_to_nothing(v: int)
+              {
+                  do v->unsafe::cast:<nothing>;
+              }"@,
+            "约束条件不满足");
+
+        // 普通目标类型的 unsafe::cast 不受影响。
+        test::expect_compile_ok(
+            "unsafe_cast_to_int_allowed",
+            @"import pkg::std;
+              func cast_to_int(v: dynamic)=> int
+              {
+                  return v->unsafe::cast:<int>;
+              }"@);
+    }
+
     func main()
     {
         test_string_operations();
@@ -149,3 +171,5 @@ namespace test_stdlib_extern
 }
 
 test_function("test_stdlib_extern.main", test_stdlib_extern::main);
+test_function("test_stdlib_extern.unsafe_cast_to_nothing_rejected",
+    test_stdlib_extern::test_unsafe_cast_to_nothing_rejected);
