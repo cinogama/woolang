@@ -126,10 +126,12 @@ struct repl_tls_guard
     _wo_ReplSession&              S;
     wstring_pool::tls_state   saved_pool;
     AstAllocator         saved_ast;
+    bool                 m_had_outer_ast;
 
     explicit repl_tls_guard(_wo_ReplSession& s)
         : S(s)
         , saved_pool{ nullptr, 0 }
+        , m_had_outer_ast(false)
     {
         // --- String pool ---
         // Allocate a fresh session-private pool on first use. Do NOT use
@@ -151,7 +153,7 @@ struct repl_tls_guard
 
         // --- AST arena (two-step exchange to satisfy assertion) ---
         // Step 1: extract current thread-local into saved_ast (empty param).
-        AstBase::exchange_this_thread_ast(saved_ast);
+        m_had_outer_ast = AstBase::exchange_this_thread_ast(saved_ast);
         // Step 2: install REPL arena (thread-local is now empty).
         AstBase::exchange_this_thread_ast(S.m_repl_ast_arena);
     }
@@ -160,8 +162,18 @@ struct repl_tls_guard
     {
         // Extract REPL arena back from thread-local.
         AstBase::exchange_this_thread_ast(S.m_repl_ast_arena);
-        // Restore caller's AST (thread-local is now empty).
-        AstBase::exchange_this_thread_ast(saved_ast);
+        if (m_had_outer_ast)
+        {
+            // Restore caller's AST (thread-local is now empty).
+            AstBase::exchange_this_thread_ast(saved_ast);
+        }
+        else
+        {
+            // No caller AST to restore: release the AST allocator wrapper
+            // that exchange_this_thread_ast allocated in thread-local
+            // storage (same cleanup compile_entry and LSPv2 perform).
+            AstBase::clean_this_thread_ast();
+        }
 
         // Restore caller's pool, save REPL pool back.
         auto cur = wstring_pool::exchange_this_thread_pool(saved_pool);
