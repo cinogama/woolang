@@ -197,10 +197,12 @@ WO_API void wo_print_compiler_help(void);
  */
 typedef enum _wo_debug_level
 {
+    WO_DEBUG_DEFAULT,   /**< @brief The woort runtime setting decides. */
+
     WO_DEBUG_NONE,      /**< @brief None. */
     WO_DEBUG_FUNCTIONS, /**< @brief Function names. */
+    WO_DEBUG_LOCATIONS, /**< @brief Function names and source locations. */
     WO_DEBUG_FULL,      /**< @brief Function names, source locations and variable names. */
-    WO_DEBUG_DEFAULT,   /**< @brief The woort runtime setting decides. */
 
 } wo_debug_level;
 

@@ -728,6 +728,8 @@ woort_IRv2DebugLevel wo::to_irv2_debug_level(wo_debug_level level)
         return WOORT_IRv2_DEBUG_NONE;
     case WO_DEBUG_FUNCTIONS:
         return WOORT_IRv2_DEBUG_FUNCTIONS;
+    case WO_DEBUG_LOCATIONS:
+        return WOORT_IRv2_DEBUG_LOCATIONS;
     case WO_DEBUG_FULL:
         return WOORT_IRv2_DEBUG_FULL;
     case WO_DEBUG_DEFAULT:
