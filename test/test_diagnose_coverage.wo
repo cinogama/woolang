@@ -1,0 +1,1272 @@
+import pkg::std;
+import test_tool;
+
+/* Coverage-oriented compile diagnostics and language paths. Each case is a
+   small source compiled through dumpling, so error branches that require a
+   malformed program can be exercised without keeping invalid files around. */
+
+namespace test_diagnose_coverage
+{
+    union MatchVal { A((int, int)), B(int), C }
+
+    func bad(name: string, src: string, needle: string)
+    {
+        test::expect_compile_error_contains(F"diag_{name}", src, needle);
+    }
+
+    func good(name: string, src: string)
+    {
+        test::expect_compile_ok(F"diag_{name}", src);
+    }
+
+    /* Lexer / ast-builder paths that need cross-file state or a guard on the
+       runtime panic mode. */
+    func test_lexer_cross_file()
+    {
+        test_assure(test::register_vfile(
+            "test_diag_cov/macro_decl.wo",
+            @"#macro DUP { return "1"; }
+let v = 1;"@));
+        test::expect_compile_error_contains_at(
+            "diag_macro_dup_cross_file",
+            "test_diag_cov/macro_main.wo",
+            @"import test_diag_cov::macro_decl;
+#macro DUP { return "2"; }
+let x = DUP!;"@,
+            "重复定义的宏: `DUP`");
+
+        if (test::can_catch_panic())
+        {
+            bad("macro_runtime_div_zero",
+                @"#macro BAD { let mut z = 0; return (1 / z) as string; }
+let x = BAD!;"@,
+                "执行宏 `BAD` 时发生错误");
+        }
+    }
+
+    /* Parser and AST-builder diagnostics. */
+    func test_parser_diagnostics()
+    {
+        good("parser_ok", @"let a = 1;"@);
+
+        bad("variadic_param_not_last",
+            @"func f(..., a: int) { do nil; }"@,
+            "可变参数 `...` 必须作为最后一个参数");
+        bad("variadic_func_type_not_last",
+            @"type Ft: (int, ..., int)=> void;"@,
+            "可变参数 `...` 必须作为最后一个参数");
+        bad("tuple_type_vaarg",
+            @"type T: (int, ...);"@,
+            "元组类型中不能使用可变参数 `...`");
+        bad("using_unsafe",
+            @"using unsafe;"@,
+            "出于安全考虑, 不能直接使用 `unsafe` 命名空间");
+        bad("map_key_multi",
+            @"let m = {[1, 2] = 3};"@,
+            "映射的键必须是单个值表达式");
+        bad("map_key_vec",
+            @"let m = {[]mut = 3};"@,
+            "映射的键必须是单个值表达式");
+        bad("call_after_expand",
+            @"func f(a: int, b: int) { do a; }
+let arr = [1, 2];
+f(arr..., 3);"@,
+            "数组展开后不能再定义其他参数");
+        bad("missing_field_init",
+            @"type S: struct{a: int, b: int};
+let s = S{a=1};"@,
+            "结构体初始化不完整，缺少以下字段: b");
+        bad("too_much_field_init",
+            @"type S: struct{a: int};
+let s = S{a=1, b=2};"@,
+            "结构体初始化错误: 提供的初始值过多");
+        bad("repeat_field_init",
+            @"type S: struct{a: int};
+let s = S{a=1, a=2};"@,
+            "结构体字段重复: 字段名 `a` 已被使用");
+        bad("repeated_field_def",
+            @"type S: struct{a: int, a: int};"@,
+            "结构体字段重复: 字段名 `a` 已被使用");
+        bad("match_dup_case",
+            @"union U { A, B }
+match (U::A) { A?; A?; }"@,
+            "匹配项重复: `A` 已经存在于匹配语句中");
+        bad("match_takeplace_not_last",
+            @"union U { A, B }
+match (U::A) { _?; A?; }"@,
+            "占位模式(`_`)必须放在最后");
+        bad("match_missing_case",
+            @"union U { A, B }
+match (U::A) { A?; }"@,
+            "匹配不完整: 必须覆盖所有可能的分支，缺少以下分支: B");
+        bad("match_nonunion",
+            @"match (1) { _?; }"@,
+            "match 语句只支持 union 类型");
+        bad("match_unknown_case",
+            @"union U { A }
+match (U::A) { B?; }"@,
+            "匹配项不存在: `B` 不是 union 类型 `U` 的成员");
+        bad("match_val_case_without_value",
+            @"union U { A, B(int) }
+match (U::A) { A(n)?; _?; }"@,
+            "匹配项 `A` 不应包含值参数");
+        bad("match_no_value_for_value_case",
+            @"union U { A, B(int) }
+match (U::A) { B?; _?; }"@,
+            "匹配项 `B` 必须包含值参数");
+    }
+
+    /* Type holder / template argument / pass1 diagnostics. */
+    func test_type_and_template_diagnostics()
+    {
+        bad("builtin_generic_int",
+            @"type T: int<int>;"@,
+            "`int` 不是泛型目标, 不需要泛型参数");
+        bad("builtin_typename_tuple",
+            @"type T: tuple<int>;"@,
+            "内置类型名 `tuple` 不能在此处作为类型使用");
+        bad("builtin_typename_function",
+            @"type T: function<int>;"@,
+            "内置类型名 `function` 不能在此处作为类型使用");
+        bad("builtin_array_no_args",
+            @"type T: array;"@,
+            "`array` 需要指定泛型参数");
+        bad("builtin_array_arg_count",
+            @"type T: array<int, int>;"@,
+            "需要 1 个泛型参数, 但提供了 2 个");
+        bad("builtin_map_arg_count",
+            @"type T: map<int>;"@,
+            "需要 2 个泛型参数, 但提供了 1 个");
+        bad("builtin_dict_key_const",
+            @"type T: dict<{123}, int>;"@,
+            "泛型参数错误: 此处需要一个类型参数");
+        bad("builtin_dict_value_const",
+            @"type T: dict<int, {123}>;"@,
+            "泛型参数错误: 此处需要一个类型参数");
+        bad("builtin_array_elem_const",
+            @"type T: array<{123}>;"@,
+            "泛型参数错误: 此处需要一个类型参数");
+        bad("const_template_arg_got_type",
+            @"func f<N: int>(x: int)=> int { return x + N; }
+let a = f:<int>(1);"@,
+            "泛型参数错误: 此处需要一个常量参数");
+        bad("type_template_arg_got_const",
+            @"func f<T>(x: T)=> T { return x; }
+let a = f:<{1}>(1);"@,
+            "泛型参数错误: 此处需要一个类型参数");
+        bad("template_const_type_mismatch",
+            @"func f<N: string>(x: int)=> int { return x; }
+let a = f:<{3}>(1);"@,
+            "无法将类型 `int` 用于此处 (期望 `string`)");
+        bad("template_const_not_determined",
+            @"func f<N: int>()=> int { return N; }
+let a = f();"@,
+            "泛型参数不完整: 参数 <N> 无法自动推导");
+        bad("template_type_not_determined",
+            @"func f<T, U>(x: T) { do x; }
+f(1);"@,
+            "泛型参数不完整: 参数 <U> 无法自动推导");
+        bad("where_not_const",
+            @"func f(x: int) where x > 0; { do x; }
+f(1);"@,
+            "约束条件必须是常量表达式");
+        bad("where_not_bool",
+            @"func f() where 1; { }
+f();"@,
+            "约束条件表达式必须是布尔类型");
+        bad("where_false",
+            @"func f() where false; { }
+f();"@,
+            "约束条件不满足");
+        good("where_true",
+            @"func f() where true; { }
+f();"@);
+    }
+
+    /* Value / type checking diagnostics reachable from ordinary bad programs. */
+    func test_value_diagnostics()
+    {
+        bad("ambiguous_using",
+            @"namespace a { pub let x = 1; }
+namespace b { pub let x = 2; }
+using a; using b;
+func f() { do x; }"@,
+            "引用不明确: `x` 可能指代多个目标");
+        bad("unused_local",
+            @"func f() { let a = 1; }"@,
+            "局部变量 `a` 已声明但未使用");
+        bad("defer_at_top",
+            @"defer do nil;"@,
+            "`defer` 语句必须位于可执行的作用域");
+        bad("bad_break",
+            @"func f() { break; }"@,
+            "`break` 语句只能在循环中使用");
+        bad("bad_continue",
+            @"func f() { continue; }"@,
+            "`continue` 语句只能在循环中使用");
+        bad("bad_break_label",
+            @"func f() { break lbl; }"@,
+            "找不到标签为 `lbl` 的循环");
+        bad("bad_continue_label",
+            @"func f() { continue lbl; }"@,
+            "找不到标签为 `lbl` 的循环");
+        bad("div_zero_const",
+            @"let x = 1 / 0;"@,
+            "数学错误: 除数为零");
+        bad("div_overflow_const",
+            @"let x = -9223372036854775808 / -1;"@,
+            "数学错误: 除法运算溢出");
+        bad("bad_call_target",
+            @"let x = 1;
+x();"@,
+            "调用目标类型错误: `int` 不是函数类型");
+        bad("bad_call_literal",
+            @"func f() { do 1(); }"@,
+            "调用目标类型错误: `int` 不是函数类型");
+        bad("call_arg_type",
+            @"func f(a: int) { do a; }
+f("x");"@,
+            "无法将类型 `string` 用于此处 (期望 `int`)");
+        bad("call_too_many",
+            @"func f(a: int) { do a; }
+f(1, 2);"@,
+            "函数调用参数过多: 提供了 2 个参数, 但只接受 1 个");
+        bad("call_too_few",
+            @"func f(a: int) { do a; }
+f();"@,
+            "函数调用参数不足: 提供了 0 个参数, 但需要 1 个");
+        bad("array_elem_mismatch",
+            @"let a = [1, "x"]: array<real>;"@,
+            "数组元素类型不匹配");
+        bad("dict_key_mismatch",
+            @"let d = {[1] = 2, ["a"] = 3};"@,
+            "字典键类型不匹配");
+        bad("dict_value_mismatch",
+            @"let d = {[1] = 2, [2] = "x"};"@,
+            "字典值类型不匹配");
+        bad("tuple_unpack_non_tuple",
+            @"let a = [1, 2];
+let t = (a..., 3);"@,
+            "只能展开元组");
+        bad("unpack_invalid_type",
+            @"let x = 1;
+let (a, b) = x...;"@,
+            "只能展开数组、向量或元组, 当前类型为 `int`");
+        bad("unpack_not_allowed_here",
+            @"func f(){ let a = [1,2]; let x = a...; do x; }"@,
+            "参数包展开只能在函数参数列表或元组元素列表中使用");
+        bad("packedargs_outside_variadic",
+            @"func f() { let x = ...; do x; }"@,
+            "变长参数使用错误: 只能在变长参数函数内部使用");
+        bad("tuple_pattern_type_mismatch",
+            @"let x = [1, 2];
+let (a, b) = x;"@,
+            "此处期待一个元组类型");
+        bad("tuple_pattern_count_mismatch",
+            @"let t = (1, 2);
+let (a, b, c) = t;"@,
+            "需要 2 个元素的元组, 但提供了 3 个元素");
+        bad("tuple_index_nonconst",
+            @"func f() { let mut i = 0; let t = (1, 2); do t[i]; }"@,
+            "元组索引必须是常量");
+        bad("tuple_index_out_of_range",
+            @"let t = (1, 2); do t[5];"@,
+            "只有 2 个元素, 索引 5 越界");
+        bad("tuple_index_wrong_type",
+            @"let t = (1, 2); do t["a"];"@,
+            "类型 `(int, int)` 不支持使用 `string` 类型作为索引");
+        bad("string_index_out_of_range",
+            @"let c = "abc"[10];"@,
+            "字符串索引 10 越界");
+        bad("string_index_wrong_type",
+            @"let s = "abc"; do s["a"];"@,
+            "类型 `string` 不支持使用 `string` 类型作为索引");
+        bad("array_index_wrong_type",
+            @"let a = [1,2]; do a[true];"@,
+            "类型 `array<int>` 不支持使用 `bool` 类型作为索引");
+        bad("index_on_int",
+            @"let a = 1; do a[0];"@,
+            "类型 `int` 不支持索引操作");
+        bad("struct_member_missing",
+            @"type S: struct{a: int};
+let s = S{a=1}; do s.b;"@,
+            "结构体 `S` 没有成员 `b`");
+    }
+
+    /* Binary/unary operator type rules and constant folding coverage. */
+    func test_operator_paths()
+    {
+        /* Constant folding of every numeric/handle/bool operator arm. */
+        good("const_ops_all",
+            @"let a = 1.5 + 2.5;
+let b = 1.5 - 2.5;
+let c = 2.0 * 3.0;
+let d = 8.0 / 2.0;
+let e = 7.0 % 2.0;
+let f = -1.5;
+let g = 5H + 3H;
+let h = 5H - 3H;
+let i = 5H > 3H;
+let j = 5H >= 3H;
+let k = 3H < 5H;
+let l = 3H <= 5H;
+let m = 5H == 5H;
+let n = 5H != 3H;
+let o = true == false;
+let p = true != false;
+let q = !true;
+let r = false && true;
+let s = true || false;
+let t = 3 <= 5;
+let u = 3 >= 5;
+let v = 3 < 5;
+let w = 3 > 5;
+let x = 3 == 5;
+let y = 3 != 5;
+let z = "a" + "b";
+let aa = "a" < "b";
+let ab = "a" <= "b";
+let ac = "a" > "b";
+let ad = "a" >= "b";
+let ae = "a" == "b";
+let af = "a" != "b";
+let ag = 1.5 > 0.5;
+let ah = 1.5 >= 0.5;
+let ai = 0.5 < 1.5;
+let aj = 0.5 <= 1.5;
+let ak = 1.5 == 1.5;
+let al = 1.5 != 2.5;"@);
+        good("const_short_circuit",
+            @"let a = false && panic("no") as bool;
+let b = true || panic("no") as bool;"@);
+        good("compound_ops_all",
+            @"func f()
+{
+    let mut i = 10;
+    i += 1; i -= 1; i *= 2; i /= 2; i %= 3;
+    let mut r = 1.0;
+    r += 1.0; r -= 1.0; r *= 2.0; r /= 2.0; r %= 2.0;
+    let mut h = 1H;
+    h += 1H; h -= 1H;
+    let mut s = "a";
+    s += "b";
+    let mut b = true;
+    b = false;
+    do (i, r, h, s, b);
+}"@);
+        bad("compound_invalid_bool",
+            @"func f(){ let mut b = true; b *= true; }"@,
+            "无法将类型 `bool` 用于此处");
+        bad("compound_invalid_string_mul",
+            @"func f(){ let mut s = "a"; s *= "b"; }"@,
+            "无法将类型 `string` 用于此处");
+        bad("compound_invalid_handle_mul",
+            @"func f(){ let mut h = 1H; h *= 2H; }"@,
+            "无法将类型 `handle` 用于此处");
+        bad("compound_div_zero",
+            @"func f(){ let mut i = 1; i /= 0; }"@,
+            "数学错误: 除数为零");
+        bad("binop_invalid_string_mul",
+            @"let x = "a" * "b";"@,
+            "类型 `string` 不支持 `*` 运算");
+        bad("binop_invalid_bool_add",
+            @"let x = true + false;"@,
+            "类型 `bool` 不支持 `+` 运算");
+        bad("binop_invalid_int_and",
+            @"let x = 1 && 2;"@,
+            "类型 `int` 不支持 `&&` 运算");
+        bad("unary_invalid_string_neg",
+            @"let x = -"a";"@,
+            "类型 `string` 不支持 `-` 运算");
+        bad("unary_invalid_int_not",
+            @"let x = !1;"@,
+            "类型 `int` 不支持 `!` 运算");
+        bad("ternary_cond_not_bool",
+            @"let x = 1 ? 2 | 3;"@,
+            "条件表达式错误: 必须是布尔类型");
+        bad("ternary_mix_incompatible",
+            @"func f(c: bool) { let x = c ? [1] | ["hello"]; do x; }"@,
+            "类型冲突");
+    }
+
+    /* Runtime mixture / casting / indexing / unpack paths. */
+    func test_runtime_value_paths()
+    {
+        good("variadic_packed",
+            @"func f(...)=> int { let x = ...; do x; return 1; }
+let n = f(1, 2);"@);
+
+        bad("mixture_array",
+            @"func f(c: bool)
+{
+    let a = c ? [1] | [2.0];
+    do a;
+}"@,
+            "类型冲突");
+        bad("mixture_dict",
+            @"func f(c: bool)
+{
+    let b = c ? {[1] = 2} | {[1] = 2.0};
+    do b;
+}"@,
+            "类型冲突");
+        good("mixture_function",
+            @"func add1(x: int)=> int { return x + 1; }
+func sub1(x: int)=> int { return x - 1; }
+func f(c: bool)
+{
+    let fn = c ? add1 | sub1;
+    do fn(1);
+}"@);
+        bad("mixture_function_ret",
+            @"func fi(x: int)=> int { return x; }
+func fr(x: int)=> real { return x as real; }
+func f(c: bool)
+{
+    let fn = c ? fi | fr;
+    do fn;
+}"@,
+            "类型冲突");
+        bad("mixture_function_param_mismatch",
+            @"func fi(x: int)=> int { return x; }
+func fr(x: real)=> int { return 1; }
+func f(c: bool)
+{
+    let fn = c ? fi | fr;
+    do fn;
+}"@,
+            "类型冲突");
+        bad("mixture_function_variadic_mismatch",
+            @"func f0(x: int)=> int { return x; }
+func f1(...)=> int { return 1; }
+func f(c: bool)
+{
+    let fn = c ? f0 | f1;
+    do fn;
+}"@,
+            "类型冲突");
+        bad("mixture_tuple_size_mismatch",
+            @"func f(c: bool) { let x = c ? (1, 2) | (1, 2, 3); do x; }"@,
+            "类型冲突");
+        bad("mixture_dict_key_mismatch",
+            @"func f(c: bool) { let x = c ? {[1] = 2} | {["a"] = 2}; do x; }"@,
+            "类型冲突");
+        bad("mixture_struct_reject",
+            @"func f(c: bool)
+{
+    let x = c ? struct{a = 1} | struct{a = "x"};
+    do x;
+}"@,
+            "类型冲突");
+        bad("cast_invalid",
+            @"let x = 1 as (int)=>int;"@,
+            "类型转换失败");
+    }
+
+    /* Detailed template deduction failure reports: exercise the formal type
+       display names and nested mismatch positions. */
+    func test_template_deduction_details()
+    {
+        bad("deduce_func_formal",
+            @"func f<T>(g: (T)=>int) { do g; }
+f(1);"@,
+            "参数 0 (`g`) 的声明类型为 `(T)=> int`");
+        bad("deduce_func_variadic_formal",
+            @"func f<T>(g: (int, ...)=>T) { do g; }
+f(1);"@,
+            "参数 0 (`g`) 的声明类型为 `(int, ...)=> T`");
+        bad("deduce_tuple_formal",
+            @"func f<T>(x: (T, int)) { do x; }
+f(1);"@,
+            "参数 0 (`x`) 的声明类型为 `(T, int)`");
+        bad("deduce_tuple_size_formal",
+            @"func f<T>(x: (T, int)) { do x; }
+f((1, 2, 3));"@,
+            "期望 `(T, int)`,实际为 `(int, int, int)`");
+        bad("deduce_array_formal",
+            @"func f<T>(x: array<T>) { do x; }
+f(1);"@,
+            "参数 0 (`x`) 的声明类型为 `array<T>`");
+        bad("deduce_dict_formal",
+            @"func f<T>(x: dict<string, T>) { do x; }
+f(1);"@,
+            "参数 0 (`x`) 的声明类型为 `dict<string, T>`");
+        bad("deduce_struct_formal",
+            @"func f<T>(x: struct{a: T}) { do x; }
+f(1);"@,
+            "参数 0 (`x`) 的声明类型为 `struct{a: T}`");
+        bad("deduce_mut_formal",
+            @"func f<T>(x: mut T) { do x; }
+let mut a = 1;
+f(a);"@,
+            "参数 0 (`x`) 的声明类型为 `mut T`");
+        bad("deduce_mut_nested_formal",
+            @"func f<T>(x: array<mut T>) { do x; }
+f([1]);"@,
+            "参数 0 (`x`) 的声明类型为 `array<mut T>`");
+        bad("deduce_box_const_formal",
+            @"type Box<A, N: int>: int;
+func f<T>(x: Box<T, {1}>) { do x; }
+f(1);"@,
+            "参数 0 (`x`) 的声明类型为 `Box<T, ...>`");
+        bad("deduce_nested_tpl_formal",
+            @"func f<T>(x: array<Box<T>>) { do x; }
+type Box<A>: int;
+f(1);"@,
+            "参数 0 (`x`) 的声明类型为 `array<Box<T>>`");
+        bad("deduce_no_deduction_site",
+            @"alias B: int;
+func f<T>(x: B) { do x; }
+f(1);"@,
+            "泛型参数 <T> 未出现在任何参数类型中");
+        bad("deduce_const_not_in_type",
+            @"func f<T, N: int>(x: array<T, N>) { do x; }
+f(1);"@,
+            "泛型参数 <N> 未出现在任何参数类型中");
+        bad("deduce_union_type_formal",
+            @"type Box<A>: int;
+func f<T>(x: Box<T>) { do x; }
+f(1);"@,
+            "参数 0 (`x`) 的声明类型为 `Box<T>`");
+    }
+
+    /* Generic unions with `typeof(expression)` creator parameter types drive
+       the full expression traversal of the template-dependence check. */
+    func test_template_union_typeof()
+    {
+        good("union_typeof_all",
+            @"import pkg::std;
+func add(a: int, b: int)=> int { return a + b; }
+type St: struct{ a: int };
+type Box<A, N: int>: int;
+let mut g = 0;
+let mut arr = []mut as vec<mut int>;
+union U<T>
+{
+    A(typeof(1 + 2)),
+    B(typeof(-1)),
+    C(typeof(!true)),
+    D(typeof(true ? 2 | 3)),
+    E(typeof([1, 2])),
+    F(typeof((1, 2))),
+    G(typeof({[1] = 2})),
+    H(typeof(St{a = 1})),
+    I(typeof(add(1, 2))),
+    J(typeof([1, 2][0])),
+    K(typeof(1 as int)),
+    L(typeof(1 is int)),
+    M(typeof(1: int)),
+    N(typeof(func(x: int){ return x + 1; })),
+    O(typeof(mut 1)),
+    P(typeof(immut 1)),
+    Q(typeof(nil)),
+    R(typeof(g = 2)),
+    S(typeof(arr[0] = 3)),
+    T(typeof(typeid:<int>)),
+    U2(typeof(std::declval:<Box<T, {1}>>())),
+}"@);
+        good("union_typeof_const_params",
+            @"union V<N: int>
+{
+    A(typeof(N)),
+    B(typeof([N])),
+    C(typeof(N + 1)),
+    D(typeof(func(){ return N; })),
+}"@);
+        good("union_typeof_type_param",
+            @"import pkg::std;
+union U<T>
+{
+    A(T),
+    B(typeof(std::declval:<T>())),
+}"@);
+    }
+
+    /* AST cloning (make_dup) paths: instantiate templates whose bodies or
+       declarations contain every kind of value node. */
+    func test_ast_clone_paths()
+    {
+        good("clone_template_body_exprs",
+            @"func tpl_ast<T>(x: T)=> T
+{
+    let a = [1, 2];
+    let b = {[1] = 2};
+    let c = (1, 2);
+    let d = struct{p = 1};
+    let e = 1 + 2 * 3;
+    let f = -1;
+    let g = !true;
+    let h = true ? 1 | 2;
+    let i = [1][0];
+    let j = immut 1;
+    let k = mut 1;
+    let l = x is int;
+    let m = x: int;
+    let n = x as int;
+    let mut o = 1; o = 2; o += 1;
+    let p = typeid:<int>;
+    do (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p);
+    return x;
+}
+let r = tpl_ast(1);"@);
+        good("clone_template_variadic",
+            @"func tpl_var<T>(x: T, ...)=> T
+{
+    let a = ...;
+    do a;
+    return x;
+}
+let r = tpl_var(1, 2, 3);"@);
+        good("clone_template_labeled",
+            @"func tpl_lbl<T>(x: T)=> T
+{
+    lbl@ for (let mut i = 0; i < 3; i += 1)
+    {
+        if (i == 1)
+            continue lbl;
+        if (i == 2)
+            break lbl;
+    }
+    return x;
+}
+let r = tpl_lbl(1);"@);
+        good("clone_template_using",
+            @"namespace NS { pub let v = 1; }
+func tpl_using<T>(x: T)=> T
+{
+    using NS;
+    do v;
+    return x;
+}
+let r = tpl_using(1);"@);
+        good("clone_template_local_type",
+            @"func tpl_local<T>(x: T)=> T
+{
+    type S: struct{a: int};
+    let s = S{a=1};
+    do s;
+    return x;
+}
+let r = tpl_local(1);"@);
+        good("clone_template_const_param",
+            @"func tpl_c<N: int>(x: int)=> int { return x + N; }
+let a = tpl_c:<{1}>(2);
+let b = tpl_c:<{2}>(3);"@);
+        good("generic_lambdas",
+            @"let f = func<T>(x: T)=> T { return x; };
+let a = f(1);
+let b = f("s");
+func apply<T>(g: (T)=>T, x: T)=> T { return g(x); }
+let r = apply(func<T>(x: T)=> T { return x; }, 1);
+func apply2<T>(g: (T)=>int, x: T)=> int { return g(x); }
+let h = func(y: int)=> int { return y; };
+let r2 = apply2(h, 1);"@);
+    }
+
+    /* Constant cast conversions for every source type. */
+    func test_constant_casts_more()
+    {
+        test_assure(true as bool);
+        test_equal(5 as int, 5);
+        test_assure(1.5 as real == 1.5);
+        test_assure("abc" as string == "abc");
+        test_assure(5 as handle == 5H);
+        test_assure(true as handle == 1H);
+        test_assure(1.5 as handle == 1H);
+        test_assure("12" as handle == 12H);
+        test_assure("0x10" as handle == 16H);
+        test_assure(nil as string == "nil");
+        test_assure((func(){}) as string == "<function>");
+        test_assure((1, 2) as string == "<struct>");
+        test_assure(struct{a = 1} as string == "<struct>");
+    }
+
+    /* More parser/language error paths and declaration conflicts. */
+    func test_more_diagnostics()
+    {
+        bad("import_missing_file",
+            @"import no_such_module_file;"@,
+            "无法打开文件");
+        good("type_empty_body",
+            @"type T: int {}"@);
+        bad("extern_repeated",
+            @"extern extern let x = 1;"@,
+            "特性修饰符重复");
+        bad("dup_type",
+            @"type T: int;
+type T: int;"@,
+            "名称 `T` 在当前作用域中已被定义");
+        bad("dup_alias_type",
+            @"alias A: int;
+alias A: int;"@,
+            "名称 `A` 在当前作用域中已被定义");
+        bad("dup_alias_value",
+            @"let v = 1;
+alias X = v;
+alias X = v;"@,
+            "名称 `X` 在当前作用域中已被定义");
+        bad("dup_let",
+            @"let a = 1;
+let a = 2;"@,
+            "名称 `a` 在当前作用域中已被定义");
+        bad("local_dup_type",
+            @"func f(){ type S: int; type S: int; }"@,
+            "名称 `S` 在当前作用域中已被定义");
+        bad("local_dup_alias_type",
+            @"func f(){ alias A: int; alias A: int; }"@,
+            "名称 `A` 在当前作用域中已被定义");
+        bad("local_dup_alias_value",
+            @"func f(){ let v = 1; alias X = v; alias X = v; }"@,
+            "名称 `X` 在当前作用域中已被定义");
+        bad("struct_missing_two",
+            @"type S: struct{a: int, b: int, c: int};
+let s = S{a = 1};"@,
+            "结构体初始化不完整，缺少以下字段: b, c");
+        bad("binop_symbol_sub",
+            @"let x = "a" - "b";"@,
+            "类型 `string` 不支持 `-` 运算");
+        bad("binop_symbol_div",
+            @"let x = "a" / "b";"@,
+            "类型 `string` 不支持 `/` 运算");
+        bad("binop_symbol_mod",
+            @"let x = "a" % "b";"@,
+            "类型 `string` 不支持 `%` 运算");
+        bad("binop_symbol_greater",
+            @"let x = true > false;"@,
+            "类型 `bool` 不支持 `>` 运算");
+        bad("binop_symbol_less_equal",
+            @"let x = true <= false;"@,
+            "类型 `bool` 不支持 `<=` 运算");
+        bad("binop_symbol_not_equal",
+            @"let x = 1 != "a";"@,
+            "二元运算符 `!=` 两侧的操作数类型不匹配");
+        bad("unknown_op_combo",
+            @"let a = 1 &+ 2;"@,
+            "未知的运算符: `&`");
+        bad("fmt_unterm_nl",
+            "let s = F\"a\nb\";", "字符串常量中不允许换行符");
+        bad("fmt_unterm_eof",
+            "let s = F\"abc", "字符串常量中不允许换行符");
+        bad("char_escape_partial_hex",
+            @"let c = '\x';"@, "未知的转义序列");
+        bad("char_surrogate_partial",
+            @"let c = '\uD800\u12';"@, "未知的转义序列");
+        bad("char_surrogate_invalid",
+            @"let c = '\uD800\u0020';"@, "未知的转义序列");
+        bad("fmt_surrogate_partial",
+            @"let s = F"\uD800\u12";"@, "未知的转义序列");
+        good("char_hex_single_good",
+            @"let c = '\x1';"@);
+        good("char_u_short_good",
+            @"let c = '\u12';"@);
+        good("dup_macro_nested_braces",
+            @"#macro DUP { return "1"; }
+#macro DUP { if true { return "2"; } }
+let x = DUP!;"@);
+    }
+
+    /* Template deduction across complex parameter type forms and partial
+       written arguments. */
+    func test_deduction_forms()
+    {
+        good("deduce_forms_good",
+            @"func h(a: int)=> int { return a; }
+func f<T>(x: T, a: (int)=>int, b: (int, int), c: struct{p: int}, d: typeof(1))=> T
+{
+    do (a, b, c, d);
+    return x;
+}
+let r = f(1, h, (1, 2), struct{p = 1}, 1);
+do r;"@);
+        good("deduce_forms_raw",
+            @"func f<T>(x: T, e: raw int)=> T
+{
+    do e;
+    return x;
+}
+let r = f(1, 2);
+do r;"@);
+        bad("deduce_forms_bad",
+            @"func h(a: int)=> int { return a; }
+func f<T>(x: T, a: (int)=>int, b: (int, int), c: struct{p: int})=> T { return x; }
+let r = f(1, 1, (1, 2, 3), struct{p = "x"});"@,
+            "类型不匹配");
+        bad("deduce_func_mismatch",
+            @"func f<T>(x: T, g: (int)=>int)=> T { return x; }
+let r = f(1, 1);"@,
+            "无法将类型 `int` 用于此处 (期望 `(int)=> int`)");
+        bad("deduce_func_variadic_mismatch_extract",
+            @"func h(...)=> int { return 1; }
+func f<T>(x: T, g: (int)=>int)=> T { return x; }
+let r = f(1, h);"@,
+            "无法将类型 `(...)=> int` 用于此处 (期望 `(int)=> int`)");
+        bad("deduce_struct_mismatch",
+            @"func f<T>(x: T, c: struct{p: int})=> T { return x; }
+let r = f(1, 1);"@,
+            "无法将类型 `int` 用于此处 (期望 `struct{p: int}`)");
+        bad("deduce_struct_field_mismatch",
+            @"func f<T>(x: T, c: struct{p: int})=> T { return x; }
+let r = f(1, struct{q = 1});"@,
+            "无法将类型 `struct{q: int}` 用于此处 (期望 `struct{p: int}`)");
+        bad("deduce_tuple_mismatch",
+            @"func f<T>(x: T, b: (int, int))=> T { return x; }
+let r = f(1, 1);"@,
+            "无法将类型 `int` 用于此处 (期望 `(int, int)`)");
+        bad("deduce_tuple_size_mismatch",
+            @"func f<T>(x: T, b: (int, int))=> T { return x; }
+let r = f(1, (1, 2, 3));"@,
+            "无法将类型 `(int, int, int)` 用于此处 (期望 `(int, int)`)");
+        bad("partial_const_args",
+            @"func f<N: int, T>(x: T)=> int { return N; }
+let a = f:<int>(1);"@,
+            "泛型参数错误: 此处需要一个常量参数");
+        bad("partial_type_const_arg",
+            @"func f<T, N: int>(x: T)=> int { return N; }
+let a = f:<{1}>(1);"@,
+            "泛型参数不完整: 参数 <N> 无法自动推导");
+        bad("multi_pending",
+            @"func f<T, U, V>(x: T) { do x; }
+f(1);"@,
+            "泛型参数不完整: 参数 <U, V> 无法自动推导");
+        bad("struct_tpl_missing",
+            @"type Pair<A, B>: struct{a: A, b: B};
+let p = Pair{a = 1};"@,
+            "泛型参数不完整: 参数 <B> 无法自动推导");
+        bad("struct_tpl_extra",
+            @"type Pair<A>: struct{a: A};
+let p = Pair{a = 1, b = 2};"@,
+            "结构体初始化错误: 提供的初始值过多");
+        bad("struct_tpl_mismatch",
+            @"type Pair<A, B>: struct{a: A, b: B};
+let p = Pair:<int, string>{a = 1, b = 2};"@,
+            "无法将类型 `int` 用于此处 (期望 `string`)");
+        bad("val_alias_tpl_missing",
+            @"func id<T>(x: T)=> T { return x; }
+alias pick<T> = id;
+alias bad = pick;"@,
+            "`pick` 需要指定泛型参数");
+        bad("val_alias_tpl_use",
+            @"func id<T>(x: T)=> T { return x; }
+alias pick<T> = id;
+alias bad = pick;
+let x = bad(1);"@,
+            "无法确定值别名 `bad` 的目标");
+        bad("generic_fn_as_arg",
+            @"func id<T>(x: T)=> T { return x; }
+func apply<T>(v: T)=> T { return v; }
+let r = apply(id);"@,
+            "泛型参数自动推导失败");
+        good("generic_lambda_as_arg",
+            @"func apply<T>(g: (T)=>T, x: T)=> T { return g(x); }
+let r = apply(func<U>(x: U)=> U { return x; }, 1);
+do r;"@);
+        good("anon_generic_apply",
+            @"let apply = func<T>(g: (T)=>T, x: T)=> T { return g(x); };
+let r = apply(func<U>(x: U)=> U { return x; }, 1);
+do r;"@);
+        good("anon_generic_apply_cb",
+            @"let apply = func<T>(g: (T)=>int, x: T)=> int { return g(x); };
+let r = apply(func(a: int){ return a; }, 1);
+do r;"@);
+        bad("anon_generic_value_param",
+            @"let apply = func<T>(g: T, x: T)=> T { return g; };
+apply(func<U>(x: U)=> U { return x; }, 1);"@,
+            "泛型参数自动推导失败");
+        bad("generic_lambda_value_arg",
+            @"func apply<T>(g: T)=> T { return g; }
+let r = apply(func<U>(x: U)=> U { return x; });"@,
+            "泛型参数自动推导失败");
+    }
+
+    /* Type-mixture ACCEPT paths reached through `nothing` in one element,
+       plus cast-ability for user-defined array/dict/struct/tuple/function. */
+    func test_mixture_and_cast_more()
+    {
+        good("mixture_tuple_accept",
+            @"func nothing_fn()=> nothing { for(;;){} }
+func f(c: bool)
+{
+    let t = c ? (1, nothing_fn()) | (nothing_fn(), 2);
+    do t;
+}"@);
+        good("mixture_dict_accept",
+            @"func nothing_fn()=> nothing { for(;;){} }
+func f(c: bool)
+{
+    let d1 = {[1] = nothing_fn()}: dict<int, nothing>;
+    let d2 = {[nothing_fn()] = 1}: dict<nothing, int>;
+    let d = c ? d1 | d2;
+    do d;
+    let m1 = {[1] = nothing_fn()}mut;
+    let m2 = {[nothing_fn()] = 1}mut;
+    let m = c ? m1 | m2;
+    do m;
+}"@);
+        good("mixture_template_accept",
+            @"type Pair<A, B>: struct{};
+func f(a: Pair<int, nothing>, b: Pair<nothing, int>, c: bool)
+{
+    let x = c ? a | b;
+    do x;
+}"@);
+        bad("mixture_function_nothing_accept",
+            @"func g1(p: int)=> int { return p; }
+func g2(p: nothing)=> int { return 1; }
+func f(c: bool)
+{
+    let fn = c ? g1 | g2;
+    do fn;
+}"@,
+            "类型不匹配");
+        good("cast_user_dict",
+            @"type D1: dict<int, string>;
+type D2: dict<int, string>;
+func f(d: D1)
+{
+    let x = d as D2;
+    do x;
+}"@);
+        good("cast_user_array",
+            @"type A1: array<int>;
+type A2: array<int>;
+func f(a: A1)
+{
+    let x = a as A2;
+    do x;
+}"@);
+        good("cast_struct_ok",
+            @"type A: struct{x: int};
+type B: struct{x: int};
+let a = A{x=1};
+let b = a as B;
+do b;"@);
+        bad("cast_struct_bad",
+            @"type A: struct{x: int};
+type B: struct{x: int, y: int};
+let a = A{x=1};
+let b = a as B;"@,
+            "类型转换失败");
+        good("cast_tuple_ok",
+            @"let t = (1, 2);
+let u = t as (int, int);
+do u;"@);
+        bad("cast_tuple_bad",
+            @"let t = (1, 2);
+let u = t as (int, string);"@,
+            "类型转换失败");
+        bad("cast_dict_bad",
+            @"let d = {[1] = "a"};
+let m = d as map<int, string>;"@,
+            "类型转换失败");
+        good("cast_function_ok",
+            @"func f(a: int)=> int { return a; }
+func g(v: (int)=>int)
+{
+    let h = v as (int)=>int;
+    do h;
+}
+let r = g(f);
+do r;"@);
+        bad("cast_function_param_bad",
+            @"func f(a: int)=> int { return a; }
+func g(a: real)=> int { return 1; }
+let x = f as (real)=>int;
+let y = g as (int)=>int;"@,
+            "类型转换失败");
+        bad("cast_function_return_bad",
+            @"func f(a: int)=> int { return a; }
+let x = f as (int)=>string;"@,
+            "类型转换失败");
+        good("cast_user_dynamic_from_basic",
+            @"func f(x: int)
+{
+    let d = x as dynamic;
+    let i = d as int;
+    do i;
+}"@);
+    }
+
+    /* Runtime control-flow and pattern paths. */
+    func test_runtime_control_flow()
+    {
+        let mut n = 0;
+        if (false)
+            n = 1;
+        else
+            n = 2;
+        test_equal(n, 2);
+        if (true)
+            n = 3;
+        test_equal(n, 3);
+        while (false)
+            n = 4;
+        test_equal(n, 3);
+        for (let mut i = 0; false; i += 1)
+            n = 5;
+        test_equal(n, 3);
+
+        let mut k = 0;
+        lbl@ while (true)
+        {
+            k += 1;
+            if (k == 2)
+                break lbl;
+        }
+        test_equal(k, 2);
+
+        let mut sum = 0;
+        outer@ for (let mut i = 0; i < 3; i += 1)
+        {
+            for (let mut j = 0; j < 3; j += 1)
+            {
+                if (j == 1)
+                    continue outer;
+                sum += 1;
+            }
+        }
+        test_equal(sum, 3);
+
+        func inspect(u: MatchVal)=> int
+        {
+            match (u)
+            {
+                A((x, y))?
+                    return x + y;
+                B(v)?
+                    return v;
+                C?
+                    return -1;
+            }
+        }
+        test_equal(inspect(MatchVal::A((1, 2))), 3);
+        test_equal(inspect(MatchVal::B(7)), 7);
+        test_equal(inspect(MatchVal::C), -1);
+    }
+
+    /* Constant argument rendering and further derivation display names. */
+    func test_constant_display_and_forms()
+    {
+        bad("const_display_real",
+            @"func f<N: int>()=> int { return N; }
+let a = f:<{1.5}>();"@,
+            "无法使用参数 <N = {1.500000: real}> 实例化 `f`");
+        bad("const_display_bool",
+            @"func f<N: int>()=> int { return N; }
+let a = f:<{true}>();"@,
+            "无法使用参数 <N = {true: bool}> 实例化 `f`");
+        bad("const_display_false",
+            @"func f<N: int>()=> int { return N; }
+let a = f:<{false}>();"@,
+            "无法使用参数 <N = {false: bool}> 实例化 `f`");
+        good("raw_map_and_dict",
+            @"type M: map<int, string>;
+type R: raw M;
+type D: dict<int, string>;
+type S: raw D;"@);
+        good("nested_capture_closure",
+            @"func f()
+{
+    let a = 1;
+    let g = func(){ let h = func(){ return a; }; return h(); };
+    do g();
+}
+f();"@);
+        bad("const_display_handle",
+            @"func f<N: int>()=> int { return N; }
+let a = f:<{1H}>();"@,
+            "无法使用参数 <N = {1: handle}> 实例化 `f`");
+        bad("const_display_nil",
+            @"func f<N: int>()=> int { return N; }
+let a = f:<{nil}>();"@,
+            "无法使用参数 <N = {nil: nil}> 实例化 `f`");
+        bad("const_display_tuple",
+            @"func f<N: int>()=> int { return N; }
+let a = f:<{(1, 2)}>();"@,
+            "无法使用参数 <N = {(1, 2): (int, int)}> 实例化 `f`");
+        bad("deduce_raw_T",
+            @"func f<T>(x: raw T) { do x; }
+f(1);"@,
+            "声明类型为 `raw(T)`");
+        bad("deduce_scoped_tpl",
+            @"namespace N { pub type Box<A>: int; }
+func f<T>(x: N::Box<T>) { do x; }
+f(1);"@,
+            "声明类型为 `N::Box<T>`");
+        bad("deduce_const_var_display",
+            @"let C = 1;
+type Box<A, N: int>: int;
+func f<T>(x: Box<T, {C}>) { do x; }
+f(1);"@,
+            "声明类型为 `Box<T, C>`");
+        bad("deduce_func_two_params",
+            @"func f<T>(g: (T, int)=>void) { do g; }
+f(1);"@,
+            "声明类型为 `(T, int)=> void`");
+        bad("deduce_struct_two_fields",
+            @"func f<T>(x: struct{a: T, b: int}) { do x; }
+f(1);"@,
+            "声明类型为 `struct{a: T, b: int}`");
+        bad("deduce_mut_T_immutable_arg",
+            @"func f<T>(x: mut T) { do x; }
+let a = 1;
+f(a);"@,
+            "声明类型为 `mut T`");
+        bad("unknown_type_qualified",
+            @"type X: Missing::Y;"@,
+            "未找到类型 `Y`");
+        bad("unknown_type_qualified_cast",
+            @"let x = 1 as Missing::Y;"@,
+            "未找到类型 `Y`");
+        good("clone_type_attrs",
+            @"local type LocalStruct<T>: struct{v: T};
+pub type PubStruct<T>: struct{v: T};
+pub alias PubAlias<T>: array<T>;
+func f()
+{
+    let a = LocalStruct:<int>{v = 1};
+    let b = PubStruct:<int>{v = 2};
+    let c = [1, 2] as PubAlias<int>;
+    do (a, b, c);
+}
+f();"@);
+    }
+
+    /* Partial explicit template arguments on generic types, and nested
+       mismatch explanations inside functions/tuples/template arguments. */
+    func test_partial_tpl_and_nested_explain()
+    {
+        bad("tpl_type_partial_const",
+            @"type Box<A, N: int>: int;
+let x = 1 as Box<int>;"@,
+            "泛型参数不完整: 参数 <N> 无法自动推导");
+        bad("tpl_type_partial_type",
+            @"type Box<N: int, A>: int;
+let x = 1 as Box<int>;"@,
+            "泛型参数错误: 此处需要一个常量参数");
+        bad("tpl_type_const_for_type",
+            @"type Box<A, N: int>: int;
+let x = 1 as Box<{1}>;"@,
+            "泛型参数错误: 此处需要一个类型参数");
+        bad("tpl_type_multi_undetermined",
+            @"type Box<A, B, C>: int;
+let x = 1 as Box:<int>;"@,
+            "泛型参数不完整: 参数 <B, C> 无法自动推导");
+        bad("tpl_alias_partial",
+            @"alias Box<A, N: int>: int;
+let x = 1 as Box<int>;"@,
+            "泛型参数不完整: 参数 <N> 无法自动推导");
+        bad("tpl_union_partial",
+            @"union Box<A, N: int> { V(A) }
+let x = 1 as Box<int>;"@,
+            "泛型参数不完整: 参数 <N> 无法自动推导");
+        bad("explain_func_param_nested",
+            @"func f<T>(g: (int, array<T>)=>void) { do g; }
+func h(a: int, b: int)=> void { }
+f(h);"@,
+            "第 2 个参数不匹配: 期望 `array<T>`,实际为 `int`");
+        bad("explain_func_ret_nested",
+            @"func f<T>(g: (int)=>array<T>) { do g; }
+func h(a: int)=> int { return a; }
+f(h);"@,
+            "返回类型不匹配: 期望 `array<T>`,实际为 `int`");
+        bad("explain_func_count_nested",
+            @"func f<T>(g: (int, T)=>int) { do g; }
+func h(a: int)=> int { return a; }
+f(h);"@,
+            "声明类型为 `(int, T)=> int`");
+        bad("explain_tuple_elem_nested",
+            @"func f<T>(x: (int, array<T>)) { do x; }
+f((1, 2));"@,
+            "第 2 个元素不匹配: 期望 `array<T>`,实际为 `int`");
+        bad("explain_tuple_size_nested",
+            @"func f<T>(x: (T, T)) { do x; }
+f((1, 2, 3));"@,
+            "期望 `(T, T)`,实际为 `(int, int, int)`");
+        bad("explain_box_nested",
+            @"type Box<A>: struct{v: A};
+func f<T>(x: Box<array<T>>) { do x; }
+let b = Box:<int>{v = 1};
+f(b);"@,
+            "第 1 个泛型实参不匹配: 期望 `array<T>`,实际为 `int`");
+        bad("explain_tpl_alias_display",
+            @"type Box<A>: int;
+alias BoxAlias<T>: Box<T>;
+func f<T>(x: BoxAlias<T>) { do x; }
+f(1);"@,
+            "声明类型为 `BoxAlias<T>`");
+        bad("recursive_func_infer_cycle",
+            @"func f<T>(x: T) { return f:<T>(x); }
+let a = f(1);"@,
+            "依赖链：此处检查函数 `f<int>` 的定义");
+        bad("ns_in_func_enum",
+            @"func f() { enum E { A } }"@,
+            "当前位置不允许定义命名空间");
+        bad("ns_in_func_union",
+            @"func f() { union U { A } }"@,
+            "当前位置不允许定义命名空间");
+        bad("type_scoped_assoc_missing",
+            @"type A: struct{x: int};
+func f(x: A::x) { do x; }
+f(1);"@,
+            "未找到类型 `x`");
+    }
+
+    /* Cross-file import relationships: indirect namespace access without a
+       direct import, export-import re-export, and typeof(...)::name lookups. */
+    func test_cross_file_paths()
+    {
+        test_assure(test::register_vfile("test_diag_cov/imp_b.wo",
+            @"namespace ns_imp_b { pub let bv = 1; }"@));
+        test_assure(test::register_vfile("test_diag_cov/imp_c.wo",
+            @"import test_diag_cov::imp_b;
+pub let cv = 3;"@));
+        test::expect_cross_compile_error_contains(
+            "diag_need_import",
+            [("test_diag_cov/imp_b.wo", @"namespace ns_imp_b { pub let bv = 1; }"@),
+             ("test_diag_cov/imp_c.wo", @"import test_diag_cov::imp_b;
+pub let cv = 3;"@)],
+            "test_diag_cov/imp_a.wo",
+            @"import test_diag_cov::imp_c;
+do ns_imp_b::bv;"@,
+            "无法访问 `ns_imp_b::bv`，需要先导入脚本");
+
+        test_assure(test::register_vfile("test_diag_cov/exp_b.wo",
+            @"namespace ns_exp_b { pub let eb = 5; }"@));
+        test_assure(test::register_vfile("test_diag_cov/exp_a.wo",
+            @"export import test_diag_cov::exp_b;
+pub let ea = 6;"@));
+        test::expect_cross_compile_ok(
+            "diag_export_import_chain",
+            [],
+            "test_diag_cov/exp_main.wo",
+            @"import test_diag_cov::exp_a;
+do ns_exp_b::eb + ea;"@);
+
+        bad("typeof_missing_scope",
+            @"func f() { let x = typeof(no_such_fn())::tag; do x; }"@,
+            "未找到变量、常量或函数 `no_such_fn`");
+    }
+
+    func main()
+    {
+        test_lexer_cross_file();
+        test_parser_diagnostics();
+        test_type_and_template_diagnostics();
+        test_value_diagnostics();
+        test_operator_paths();
+        test_runtime_value_paths();
+        test_template_deduction_details();
+        test_template_union_typeof();
+        test_ast_clone_paths();
+        test_constant_casts_more();
+        test_more_diagnostics();
+        test_deduction_forms();
+        test_mixture_and_cast_more();
+        test_runtime_control_flow();
+        test_constant_display_and_forms();
+        test_partial_tpl_and_nested_explain();
+        test_cross_file_paths();
+    }
+}
+
+test_function("test_diagnose_coverage.main", test_diagnose_coverage::main);

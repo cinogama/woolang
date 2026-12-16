@@ -90,15 +90,157 @@ namespace test_lexer_coverage
         test_equal(1'000 + 1_000, 2000);
     }
 
+
+    /* Escapes inside F"..." format strings beyond the basic ones above:
+       all ASCII control escapes, a three-digit octal escape, a one-digit
+       hex escape, a partial \u escape and a full surrogate pair. */
+    func test_format_string_more_escapes()
+    {
+        let n = 1;
+        test_assure(F"\a{n}" == "\a1");
+        test_assure(F"\b{n}" == "\b1");
+        test_assure(F"\f{n}" == "\f1");
+        test_assure(F"\r{n}" == "\r1");
+        test_assure(F"\v{n}" == "\v1");
+        test_assure(F"\?{n}" == "?1");
+        test_assure(F"\'{n}" == "'1");
+        test_assure(F"\\{n}" == "\\1");
+        test_assure(F"\101{n}" == "A1");
+        test_assure(F"\x4{n}" == "\x041");
+        test_assure(F"\u12{n}" == "\u00121");
+        test_assure(F"\uD83D\uDE00{n}" == "😀1");
+    }
+
+    /* Lowercase handle suffix and uppercase hex digits / escapes. */
+    func test_numeric_more()
+    {
+        test_equal(1h as handle, 1H);
+        test_assure(0x1h as handle == 1H);
+        test_equal(0xABCDEF as int, 0xabcdef);
+        test_assure("\xAB" == "\xab");
+        test_assure("\u00E9" == "\u00e9");
+    }
+
+    /* Raw string content: quotes, backslashes and newlines are literal. */
+    func test_raw_strings()
+    {
+        test_assure(@"a\q"@ == "a\\q");
+        test_assure(@"hello "world""@ == "hello \"world\"");
+        test_assure(@"line1
+line2"@ == "line1\nline2");
+    }
+
+    /* Unicode identifier characters: every byte above 0x7F is accepted in
+       identifiers, as the first character and inside the name. */
+    func test_unicode_identifiers()
+    {
+        let 变量 = 5;
+        let 值2 = 变量 + 2;
+        test_equal(值2, 7);
+        let π = 3;
+        test_equal(π, 3);
+    }
+
+    /* Source-level lexer accepted forms: shebang, comments including
+       unterminated / star-heavy block comments and line comment at EOF,
+       CRLF and bare-CR line endings, numeric prefix error combinations. */
+    func test_lexer_accepting_forms()
+    {
+        test::expect_compile_ok("lex_shebang",
+            @"#!/usr/bin/env woolang
+let a = 1;"@);
+        test::expect_compile_ok("lex_crlf", "let a = 1;\r\nlet b = 2;\r\n");
+        test::expect_compile_ok("lex_cr_only", "let a = 1;\rlet b = 2;\r");
+        test::expect_compile_ok("lex_line_comment_eof", "let a = 1; // end");
+        test::expect_compile_ok("lex_block_comment_stars", @"/* a * b ** c */
+let a = 1;"@);
+        test::expect_compile_ok("lex_block_comment_unterm", @"let a = 1; /* unclosed"@);
+        test::expect_compile_ok("lex_numeric_bin_lower_b", @"let a = 0b101b;"@);
+        test::expect_compile_ok("lex_numeric_zero_x_empty", @"let a = 0x;"@);
+        test::expect_compile_ok("lex_escape_x_single", @"let s = "\x1";"@);
+        test::expect_compile_ok("lex_escape_u_short", @"let s = "\u12";"@);
+        test::expect_compile_ok("lex_dup_macro_same_file",
+            @"#macro DUP { return "1"; }
+#macro DUP { return "2"; }
+let x = DUP!;"@);
+    }
+
+    /* Lexer diagnostics for malformed source text. Each case asserts the
+       message so a different earlier error cannot satisfy the test. */
+    func test_lexer_error_diagnostics()
+    {
+        test::expect_compile_error_contains("lex_err_unterm_str_eof",
+            "let s = \"abc", "字符串常量中不允许换行符");
+        test::expect_compile_error_contains("lex_err_unterm_str_nl",
+            "let s = \"a\nb\";", "字符串常量中不允许换行符");
+        test::expect_compile_error_contains("lex_err_char_nl",
+            "let c = 'a\nb';", "字符常量中不允许换行符");
+        test::expect_compile_error_contains("lex_err_escape_q",
+            @"let s = "\q";"@, "未知的转义序列: `\\q`");
+        test::expect_compile_error_contains("lex_err_escape_x",
+            @"let s = "\x";"@, "未知的转义序列: `\\x`");
+        test::expect_compile_error_contains("lex_err_escape_u",
+            @"let s = "\u";"@, "未知的转义序列: `\\u`");
+        test::expect_compile_error_contains("lex_err_surrogate_alone",
+            @"let s = "\uD800";"@, "未知的转义序列: `\\u`");
+        test::expect_compile_error_contains("lex_err_surrogate_bad2",
+            @"let s = "\uD800x";"@, "未知的转义序列: `\\u`");
+        test::expect_compile_error_contains("lex_err_surrogate_invalid_pair",
+            @"let s = "\uD800\u0020";"@, "未知的转义序列: `\\u`");
+        test::expect_compile_error_contains("lex_err_char_escape_q",
+            @"let c = '\q';"@, "未知的转义序列: `\\q`");
+        test::expect_compile_error_contains("lex_err_fmt_escape_q",
+            @"let s = F"\q";"@, "未知的转义序列: `\\q`");
+        test::expect_compile_error_contains("lex_err_fmt_escape_x",
+            @"let s = F"\x";"@, "未知的转义序列: `\\x`");
+        test::expect_compile_error_contains("lex_err_fmt_surrogate",
+            @"let s = F"\uD800";"@, "未知的转义序列: `\\u`");
+        test::expect_compile_error_contains("lex_err_fmt_surrogate_pair",
+            @"let s = F"\uD800\u0020";"@, "未知的转义序列: `\\u`");
+        test::expect_compile_error_contains("lex_err_fmt_recursive",
+            @"let s = F"{F"x"}";"@, "不允许嵌套的格式化字符串");
+        test::expect_compile_error_contains("lex_err_raw_unterm",
+            @"let s = @"abc"@, "意外的文件结束");
+        test::expect_compile_error_contains("lex_err_line_row",
+            "#line \"f\" abc 1\nlet a = 1;", "此处需要提供整数字面量作为行号");
+        test::expect_compile_error_contains("lex_err_line_col",
+            "#line \"f\" 1 abc\nlet a = 1;", "此处需要提供整数字面量作为列号");
+        test::expect_compile_error_contains("lex_err_unknown_op",
+            "let a = 1 & 2;", "未知的运算符: `&`");
+        test::expect_compile_error_contains("lex_err_unknown_token",
+            "let a = ~1;", "意外的: `~`");
+        test::expect_compile_error_contains("lex_err_dup_macro_nobrace",
+            @"#macro DUP { return "1"; }
+#macro DUP let x = 1;"@, "此处缺少 `{`");
+        test::expect_compile_error_contains("lex_err_dup_macro_unterm",
+            @"#macro DUP { return "1"; }
+#macro DUP { return "2"; "@, "意外的文件结束");
+        test::expect_compile_error_contains("lex_err_macro_bad_token",
+            @"#macro BAD { return "\"unterminated"; }
+let x = BAD!;"@, "非法的词法标记");
+        test::expect_compile_error_contains("lex_err_bin_dot",
+            @"let a = 0b1.0;"@, "数字字面量中出现了非法字符 `.`");
+        test::expect_compile_error_contains("lex_err_bin_bad_digit",
+            @"let a = 0b102;"@, "数字字面量后出现非法字符 `2`");
+        test::expect_compile_error_contains("lex_err_oct_dot",
+            @"let a = 017.5;"@, "数字字面量中出现了非法字符 `.`");
+    }
+
     func main()
     {
         test_string_escapes();
         test_char_escapes();
         test_format_string_escapes();
+        test_format_string_more_escapes();
         test_numeric_octal();
         test_numeric_binary_handle();
         test_numeric_uppercase_prefix();
+        test_numeric_more();
         test_apostrophe_separator();
+        test_raw_strings();
+        test_unicode_identifiers();
+        test_lexer_accepting_forms();
+        test_lexer_error_diagnostics();
     }
 }
 

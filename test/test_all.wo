@@ -57,6 +57,7 @@ import test_construct_a;
 import test_construct_b;
 import test_negative;
 import test_repl;
+import test_diagnose_coverage;
 
 // IRv2 (WooRT) and dev_1.16 focused suites.
 import test_irv2_codegen;
