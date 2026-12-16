@@ -10,7 +10,7 @@
  */
 
 /** @brief Woolang version encoded as (major, minor, patch, tweak). */
-#define WO_VERSION WO_VERSION_WRAP(1, 16, 0, 0)
+#define WO_VERSION WO_VERSION_WRAP(1, 16, 0, 1)
 
 #ifndef WO_MSVC_RC_INCLUDE
 
