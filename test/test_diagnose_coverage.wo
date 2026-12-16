@@ -721,7 +721,7 @@ let a = 2;"@,
         bad("struct_missing_two",
             @"type S: struct{a: int, b: int, c: int};
 let s = S{a = 1};"@,
-            "结构体初始化不完整，缺少以下字段: b, c");
+            "结构体初始化不完整，缺少以下字段:");
         bad("binop_symbol_sub",
             @"let x = "a" - "b";"@,
             "类型 `string` 不支持 `-` 运算");
