@@ -4,13 +4,13 @@
 
 Woolang is the compiler of the Woolang statically typed scripting language: a C++17 front end (lexer, LALR(1) parser, semantic passes) that emits IRv2 through the C API of **WooRT**, the separate runtime project (VM, GC, IR compiler, JIT, debugger). The repository builds `libwoo`, the library behind the public header `include/wo.h`, and the `woolang` command-line driver.
 
-Branches: `dev_1.16` (version 1.16) is where development happens and contains everything on `master`; `master` and `release` are the 1.15.7 line.
+Branches: `master` is the main branch where development happens; `release` holds release points. Other branches are temporary.
 
 ```
 include/wo.h    public API: a C++ header whose functions have C linkage (WO_API)
 src/            libwoo, the compiler
 driver/         target woodriver, output woolang(.exe): CLI and REPL
-woo/*.wo        Woolang-language library, embedded into libwoo at configure time
+woo/*.wo        Woolang-language sources (currently macro.wo), embedded into libwoo at configure time
 test/           test_all.wo, the test_*.wo modules, the test_tool/ harness, pkg/ dependencies
 3rd/woodyn      submodule: dynamic-loading glue layer with its own copy of the public header
 3rd/byacc       submodule: parser generator (host tool), only needed to regenerate the parser
@@ -59,7 +59,7 @@ cmake --build cmakebuild -j 4
 - Options: `WO_REGENERATE_PARSER` (OFF; adds the `regenerate_parser` target), `WO_DISABLE_COMPILER` (runtime-only library), `WO_BUILD_FOR_COVERAGE_TEST`, `WO_BUILD_FOR_ASAN_TEST`, `WO_USE_WOORT_DIRECTLY` (ON; OFF reaches the runtime through woodyn).
 - Configure has side effects. It force-checks-out `3rd/woort` to `origin/release`, so nothing may be kept in that checkout. It writes `src/wo_commit_sha.hpp` and the embedded copy of `woo/*.wo` (`wo_stdlib_embedded.inc`), which is why `wo_api_impl.cpp` cannot be compiled on its own. A failed woort fetch still prints `WooRT is ready.` and shows up later as missing woort symbols.
 - Sources are globbed without `CONFIGURE_DEPENDS`: run configure again after adding or removing a `.cpp` file or a `woo/*.wo` file.
-- CI (`.gitlab-ci.yml`): RelWithDebInfo on Windows x64, Ubuntu x86_64 and arm64, macOS arm64; Debug, plus ASan and coverage on x86_64 and valgrind on tags. The Debug jobs run the whole suite with assertions live.
+- CI (`.gitlab-ci.yml`): RelWithDebInfo on Ubuntu x86_64 and arm64 and macOS arm64, Release on Windows x64; Debug on Ubuntu x86_64 (also with ASan and coverage), Ubuntu arm64 and macOS arm64; valgrind on tags. The Debug jobs run the whole suite with assertions live.
 
 ## Test
 
@@ -72,7 +72,7 @@ baozi install        # fetches the pkg:: dependencies of baozi.toml into test/pk
 ```
 
 - `test/test_all.wo` imports every module by hand: a new `test/test_<name>.wo` is registered by adding its `import` there. Run from `test/`; the suite derives its work path from `__FILE__` so that `pkg::std` resolves.
-- The harness is `test/test_tool/` (`namespace test`): `core.wo` (registry, `suite(name)`, counters), `assert.wo` (`expect_*`), `compiler.wo` (`expect_compile_*`, `compile_and_run_all_modes`, the REPL driver), `runner.wo` (command line). Flags: `--list --filter --exclude --tag --exclude-tag --fast --fail-fast --repeat --quiet --verbose --test-help`.
+- The harness is `test/test_tool/` (`namespace test`): `core.wo` (registry, `suite(name)`, counters), `assert.wo` (`expect_*`), `compiler.wo` (`expect_compile_*`, `compile_and_run_all_modes`, the REPL driver), `runner.wo` (command line), `test_tool.wo` (aggregate module and legacy facade). Flags: `--list --filter --exclude --tag --exclude-tag --fast --fail-fast --repeat --quiet --verbose --test-help`.
 - `--woort-halt-panic-vm 1` is a runtime option that the harness also looks for: `expect_panic*` works only when it is on the command line.
 - `--filter` selects which cases run; the whole suite program is still compiled.
 - A failing run exits non-zero only through the `std::panic` at the end of `test_all.wo`. Driver exit codes otherwise: `0` success, `-1` runtime failure, `-2` compile errors (also from `--check`), `-3` internal error.
@@ -100,7 +100,7 @@ The driver: `woolang <script.wo>` runs it, `-o <file>` saves bytecode instead, `
 - **Grammar.** Never edit `woolang.tab.inc` or `woolang.tab.h` by hand: change `woolang.y` and regenerate with `WO_REGENERATE_PARSER=ON` and the `regenerate_parser` target, or from `src/` with `byacc -l -v -H woolang.tab.h -b woolang -o woolang.tab.inc woolang.y`. The grammar is `%expect 0`. An action goes through `REDUCE`, `PASS`, `KEEP` or `ABSENT` to a `build_*` function and never inspects token kinds itself; an omitted construct is an empty rule that yields an absent slot. A macro hop added to that chain must be variadic (`__VA_ARGS__`), because a build call's arguments contain commas; only Clang's preprocessor rejects the non-variadic form, so check with `cl /Zc:preprocessor`. Nested `import` files are parsed by swapping the parser state between `yyparse` steps (`enter_nested_parse` and `leave_nested_parse`), not by recursing from a reduce action.
 - **Limits are compile errors.** A limit that user source can reach is checked in pass1 and reported as a typed diagnostic (`wo::diagnose::lang2` in `wo_lang_diagnose_lang.hpp`); an assert in IR generation is for internal invariants only. The message names exactly what is limited.
 - **Debug information never changes or slows generated code.** Do not switch `woort_IRv2_set_debug_variables()` on as a fix or as a default; names go through `woort_IRv2_set_debug_name()`.
-- **WooRT is independent.** `3rd/woort` here is a checkout of WooRT's `release` branch. A runtime bug is fixed in the WooRT repository (`C:\Cinogama\woort`, on its `master`), not here. A change that calls a WooRT API which is not on `release` yet turns every CI job red until `release` advances: check that before relying on a new API.
+- **WooRT is independent.** `3rd/woort` here is a checkout of WooRT's `release` branch. A runtime bug is fixed in the WooRT repository (`D:\Self\woort`, on its `master`), not here. A change that calls a WooRT API which is not on `release` yet turns every CI job red until `release` advances: check that before relying on a new API.
 - **Language design.** Keep the syntax minimal and C-like. No constructors or similar new concepts; sugar is acceptable only when the same thing can be written with the base syntax. When a feature is replaced, the old form is removed outright: no compatibility shims and no deprecated aliases.
 - **No GPL tooling or dependencies**, build-time tools such as parser generators included (byacc was chosen over bison for this reason). Public domain, BSD, MIT and Apache-2.0 are acceptable.
 
@@ -108,18 +108,18 @@ The driver: `woolang <script.wo>` runs it, `-o <file>` saves bytecode instead, `
 
 - `cl` is not on PATH in Git Bash (`cmake` and `baozi` are). Use a prompt that ran VS 2022's `vcvars64.bat`, or call `cl.exe` from `VC\Tools\MSVC\<version>\bin\Hostx64\x64\` with `INCLUDE` set to the MSVC `include` directory plus the Windows Kits `Include\<version>\{ucrt,um,shared}`. From Git Bash, put the `vcvars64.bat` call and the build commands in a `.bat` and run it with `cmd.exe //c "C:/path/to/x.bat"`.
 - Always pass `-utf-8`: the sources contain Chinese comments and the console code page is GBK. Compiler diagnostics arrive in GBK: write them to a log and read it with `iconv -c -f GBK -t UTF-8`.
-- The author's own binaries are in `build/`, and the two configured trees, `build_test_v1.16/` and `.msvc/`, both write there: building in either one overwrites them.
+- The author's own binaries are in `build/`, and the configured tree `.msvc/` writes there: building in it overwrites them.
   - Quick check of a change: compile only the touched translation units into `C:\tmp`, with `-std:c++17 -Zc:preprocessor -D_CRT_SECURE_NO_WARNINGS -DWO_SHARED_LIB -DWOORT_SHARED_LIB` and `-I src -I include -I 3rd/woort/include`.
   - Full build and test: make an isolated worktree (`git worktree add --detach C:/tmp/<dir>/src HEAD`), copy `3rd/woort` into it without its `build/`, copy `test/pkg` into its `test/`, then configure and build there. Copy changed sources with plain `cp`, never `cp -p`: a preserved timestamp makes MSBuild skip the file.
   - The configure-time woort sync runs inside that copy. Mask it, in the worktree's `CMakeLists.txt` only, when a WooRT change that is not on `origin/release` has to be tested.
 - Run new tests against a Debug build too: CI's Debug jobs keep `wo_assert` live, so an input that breaks a compiler invariant passes in RelWithDebInfo and fails CI. Debug needs a timeout (next point), and the full suite takes several minutes.
-- **A Debug build that reaches `abort()`, for example through a failed `wo_assert`, opens a modal CRT dialog on the desktop and blocks.** Run a Debug binary that may assert under a timeout and on a desktop that is not the input desktop: `python -I C:/tmp/wo_launcher/hidden_desktop_launch.py run <timeout-s> <log> <workdir> -- <exe> [args...]` (a scratch script that may be gone). A hung Debug run is usually an assertion waiting in that hidden dialog; the reason is in the log just before the last case banner.
+- **A Debug build that reaches `abort()`, for example through a failed `wo_assert`, opens a modal CRT dialog on the desktop and blocks.** Run a Debug binary that may assert under a timeout and on a desktop that is not the input desktop. A hung Debug run is usually an assertion waiting in that hidden dialog; the reason is in the log just before the last case banner.
 - `sed -i` in this Git Bash drops every CR byte: edit repository files with the Edit tool. The shell's `grep` is ugrep: use `-a` for GBK logs and `-e` before a pattern that starts with `-`.
 - `woolang` cannot read a script from stdin.
 
 ## Commits
 
-The message rules are those of the WooRT repository's guide (`C:\Cinogama\woort\AGENTS.md`, "Commits").
+The message rules are those of the WooRT repository's guide (`D:\Self\woort\AGENTS.md`, "Commits").
 
 - The message starts with `* ` and is written in Chinese with full-width punctuation. It is precise, not detailed: the diff already says what changed, so the message carries only what the diff cannot show.
 - Its length follows the complexity of the change:
@@ -141,4 +141,4 @@ The message rules are those of the WooRT repository's guide (`C:\Cinogama\woort\
 
 ## Documentation to read first
 
-Woolang has no `doc/` directory. For the runtime side read `C:\Cinogama\woort\AGENTS.md` (conventions and IRv2 typing rules). In this repository: the header of `src/woolang.y`, `src/wo_lang_diagnose_lang.hpp` for the shape of a diagnostic, and `test/test_irv2_codegen.wo` for the shape of a current test module.
+Woolang has no `doc/` directory. For the runtime side read `D:\Self\woort\AGENTS.md` (conventions and IRv2 typing rules). In this repository: the header of `src/woolang.y`, `src/wo_lang_diagnose_lang.hpp` for the shape of a diagnostic, and `test/test_irv2_codegen.wo` for the shape of a current test module.
