@@ -247,11 +247,7 @@ WO_API /* OPTIONAL */ woort_CodeEnv* wo_load_source(
  *
  * @param virtual_src_path  Virtual path used for error reporting and module resolution.
  * @param src               Source code string to compile.
- * @param debug_level       Debug information recorded in the compiled CodeEnv:
- *                          WO_DEBUG_NONE, WO_DEBUG_FUNCTIONS or
- *                          WO_DEBUG_FULL. WO_DEBUG_DEFAULT follows the woort
- *                          runtime setting (--woort-debug-level; FULL in
- *                          Debug builds, FUNCTIONS in Release builds).
+ * @param debug_level       Debug information recorded in the compiled CodeEnv.
  * @param out_errors        Optional pointer to receive a compile errors iterator (must be freed).
  * @return A woort_CodeEnv* on success, or NULL on failure.
  * @note Caller must woort_CodeEnv_drop() the returned CodeEnv when done.
@@ -282,8 +278,7 @@ WO_API /* OPTIONAL */ woort_CodeEnv* wo_load_file(
  * @brief Load and compile a source file with the given debug level.
  *
  * @param virtual_src_path  Path to the source file to load.
- * @param debug_level       Debug information recorded in the compiled CodeEnv,
- *                          see wo_load_source_with_debug_level().
+ * @param debug_level       Debug information recorded in the compiled CodeEnv.
  * @param out_errors        Optional pointer to receive compile errors (must be freed).
  * @return A woort_CodeEnv* on success, or NULL on failure.
  * @note Caller must woort_CodeEnv_drop() the returned CodeEnv when done.
@@ -322,8 +317,7 @@ WO_API /* OPTIONAL */ woort_CodeEnv* wo_load_binary(
  * @param virtual_src_path  Virtual path used for error reporting.
  * @param buffer            Pointer to the compiled binary data or source code.
  * @param length            Length of the buffer.
- * @param debug_level       Debug information recorded in the compiled CodeEnv,
- *                          see wo_load_source_with_debug_level().
+ * @param debug_level       Debug information recorded in the compiled CodeEnv.
  * @param out_errors        Optional pointer to receive compile errors (must be freed).
  * @return A woort_CodeEnv* on success, or NULL on failure.
  * @note Caller must woort_CodeEnv_drop() the returned CodeEnv when done.
@@ -414,7 +408,7 @@ WO_API /* OPTIONAL */ wo_ReplSession* wo_repl_create(
  * @param callback  Optional callback invoked on each flush to deliver REPL
  *                  evaluation-result text (may be NULL).
  * @param debug_level  Debug information recorded in the CodeEnv of every
- *                  evaluation, see wo_load_source_with_debug_level().
+ *                  evaluation.
  * @return A new REPL session handle, or NULL on failure.
  */
 WO_API /* OPTIONAL */ wo_ReplSession* wo_repl_create_with_debug_level(

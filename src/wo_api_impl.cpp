@@ -724,6 +724,8 @@ woort_IRv2DebugLevel wo::to_irv2_debug_level(wo_debug_level level)
 {
     switch (level)
     {
+    case WO_DEBUG_DEFAULT:
+        break;
     case WO_DEBUG_NONE:
         return WOORT_IRv2_DEBUG_NONE;
     case WO_DEBUG_FUNCTIONS:
@@ -732,8 +734,6 @@ woort_IRv2DebugLevel wo::to_irv2_debug_level(wo_debug_level level)
         return WOORT_IRv2_DEBUG_LOCATIONS;
     case WO_DEBUG_FULL:
         return WOORT_IRv2_DEBUG_FULL;
-    case WO_DEBUG_DEFAULT:
-        break;
     }
     return WOORT_IRv2_DEBUG_DEFAULT;
 }
