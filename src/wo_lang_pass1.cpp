@@ -2440,6 +2440,23 @@ namespace wo
                     function_instance->m_LANG_determined_return_type = return_value_type;
 
             }
+            else if (node->m_value.has_value())
+            {
+                // Outside a function is the entry, which returns an int.
+                auto* return_value_type = node->m_value.value()->m_LANG_determined_type.value();
+
+                if (lang_TypeInstance::TypeCheckResult::ACCEPT != is_type_accepted(
+                    lex,
+                    node,
+                    m_origin_types.m_int.m_type_instance,
+                    return_value_type))
+                {
+                    lex.record_lang_error(lexer::msglevel_t::error, node,
+                        diagnose::lang2::err_unmatched_return_type_named{
+                            return_value_type, m_origin_types.m_int.m_type_instance});
+                    return FAILED;
+                }
+            }
         }
         else
         {

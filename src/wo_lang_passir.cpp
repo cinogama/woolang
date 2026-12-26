@@ -1099,10 +1099,11 @@ namespace wo
 
             if (node->m_value.has_value())
             {
+                // Outside a function is the entry, which returns an int.
                 lang_TypeInstance* const expect_type =
                     node->m_LANG_belong_function_may_null_if_outside.has_value()
                         ? node->m_LANG_belong_function_may_null_if_outside.value()->m_LANG_determined_return_type.value()
-                        : node->m_value.value()->m_LANG_determined_type.value();
+                        : m_origin_types.m_int.m_type_instance;
 
                 // The value goes first: the deferred blocks run after it is computed.
                 m_ircontext.begin_eval_readonly(expect_type);
@@ -1122,8 +1123,14 @@ namespace wo
 
             if (!node->m_LANG_belong_function_may_null_if_outside.has_value())
             {
-                // Outside a function is the entry, which returns an int.
-                c.ret(c.const_int(0));
+                // Outside a function is the entry, which returns an int: the
+                // value is the exit code of the program, a bare `return` gives 0.
+                if (node->m_IR_return_value_may_none_MUST_BE_CLEAR_FOR_REPL.has_value())
+                    c.ret(c.convert(
+                        node->m_IR_return_value_may_none_MUST_BE_CLEAR_FOR_REPL.value(),
+                        WOORT_IRv2_TYPE_INT));
+                else
+                    c.ret(c.const_int(0));
             }
             else
             {

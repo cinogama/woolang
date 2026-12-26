@@ -17,6 +17,51 @@ namespace test_return
         do b;
         test_equal(a, 233);
     }
+
+    // A `return` outside any function leaves the entry function, whose int is
+    // the exit code of the program: what follows it is never run.
+    func top_level_return_ends_entry()
+    {
+        test::compile_and_run_all_modes:<int>(
+            "top_level_return_ends_entry",
+            "test_return/top_level_return_ends_entry.wo",
+            @"
+                import pkg::std;
+
+                let reached_end = std::mutable::create(0);
+
+                extern func run()=> int
+                {
+                    return reached_end->get();
+                }
+
+                let mut total = 0;
+                for (let i : [1, 2, 3])
+                {
+                    if (i == 3)
+                        return total * 10;
+                    total += i;
+                }
+                reached_end->set(1);
+                return -1;
+            "@,
+            "run",
+            func(mode_label: string, actual: int)
+            {
+                test::expect_eq_msg(actual, 0, mode_label);
+            });
+    }
+
+    // The entry returns an int, so a value of any other type is a compile error.
+    func top_level_return_type_mismatch()
+    {
+        test::expect_compile_error_contains(
+            "top_level_return_string",
+            "return \"abc\";",
+            "返回类型不匹配：实际返回 `string`, 但声明或推导为 `int`");
+    }
 }
 
 test_function("test_return.main", test_return::main);
+test_function("test_return.top_level_return_ends_entry", test_return::top_level_return_ends_entry);
+test_function("test_return.top_level_return_type_mismatch", test_return::top_level_return_type_mismatch);
