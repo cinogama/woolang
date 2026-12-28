@@ -201,7 +201,8 @@ namespace wo
             bool is_mutable, wo_pstring_t name,
             std::optional<template_params_t> template_params);
         AstPatternTuple* build_tuple_pattern(std::vector<AstPatternBase*> fields);
-        AstStructPatternField* build_struct_pattern_field(wo_pstring_t name, AstPatternBase* pattern);
+        /* `pattern = member`: what the member is bound to, and the member. */
+        AstStructPatternField* build_struct_pattern_field(AstPatternBase* pattern, wo_pstring_t name);
         /* The field of the shorthand `x`: the member the binding is named after. */
         AstStructPatternField* build_struct_pattern_shorthand_field(AstPatternBase* binding);
         /* `Point{...}` names the type it destructures; `struct{...}` passes

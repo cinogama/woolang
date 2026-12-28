@@ -2133,9 +2133,10 @@ DEFINE_PATTERN
         }
     ;
 
-/* `Point{x, y = mut v, ...}` destructures a value of the named type,
-   `struct{x, y}` one of an anonymous struct type. `x` is `x = x`. Without
-   `...` every member has to be written. */
+/* `Point{x, mut v = y, ...}` destructures a value of the named type,
+   `struct{x, y}` one of an anonymous struct type. A member reads like a let,
+   `pattern = member`; `x` is `x = x`. Without `...` every member has to be
+   written. */
 STRUCT_PATTERN
     : STRUCT_PATTERN_HEAD T_l_left_curly_braces STRUCT_PATTERN_FIELDS T_l_right_curly_braces
         {
@@ -2202,17 +2203,17 @@ STRUCT_PATTERN_FIELD_LIST
         }
     ;
 
-/* `x`, which is `x = x`, or `x = pattern`. */
+/* `x`, which is `x = x`, or `pattern = member`. */
 STRUCT_PATTERN_FIELD
     : STRUCT_PATTERN_SHORTHAND
         {
             $$ = REDUCE(ast::build_struct_pattern_shorthand_field(
                 $1.as<ast::AstPatternBase>()));
         }
-    | IDENTIFIER T_l_assign DEFINE_PATTERN
+    | DEFINE_PATTERN T_l_assign IDENTIFIER
         {
             $$ = REDUCE(ast::build_struct_pattern_field(
-                $1.identifier(), $3.as<ast::AstPatternBase>()));
+                $1.as<ast::AstPatternBase>(), $3.identifier()));
         }
     ;
 

@@ -640,7 +640,7 @@ namespace wo
             return new AstPatternTuple(fields);
         }
 
-        AstStructPatternField* build_struct_pattern_field(wo_pstring_t name, AstPatternBase* pattern)
+        AstStructPatternField* build_struct_pattern_field(AstPatternBase* pattern, wo_pstring_t name)
         {
             return new AstStructPatternField(name, pattern);
         }

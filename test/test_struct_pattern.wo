@@ -1,10 +1,11 @@
 import pkg::std;
 import test_tool;
 
-/* Struct patterns: `Point{x, y}`, `Point{x = a, ...}` and the anonymous
+/* Struct patterns: `Point{x, y}`, `Point{mut a = x, ...}` and the anonymous
    `struct{x, y}` wherever a pattern is written: a let, the payload of a union
-   item, a parameter, a foreach binding, and inside a tuple pattern. `match`
-   itself still takes union items only. */
+   item, a parameter, a foreach binding, and inside a tuple pattern. A member
+   reads like a let, `pattern = member`; `x` is `x = x`. `match` itself still
+   takes union items only. */
 
 namespace test_struct_pattern
 {
@@ -30,6 +31,10 @@ namespace test_struct_pattern
         return v;
     }
 
+    /* Destructured in the global scope: the bindings are globals. */
+    let g_point = Point{x = 20, y = 22};
+    let Point{g_x = x, g_y = y, ...} = g_point;
+
     /* let: the members in any order, renamed, mutable, nested, or ignored. */
     func test_let()
     {
@@ -42,52 +47,57 @@ namespace test_struct_pattern
             test_equal(y, 4);
         }
         {
-            // Any order, renamed, with a trailing comma.
-            let Point{y = yy, x = xx,} = p;
+            // Any order, `pattern = member`, with a trailing comma.
+            let Point{yy = y, xx = x,} = p;
             test_equal(xx + yy, 7);
         }
         {
-            let Point{x = mut mx, y = my} = p;
+            let Point{mut mx = x, my = y} = p;
             mx += my;
             test_equal(mx, 7);
+        }
+        {
+            // `_ = x` reads the member and binds nothing.
+            let Point{_ = x, yy = y} = p;
+            test_equal(yy, 4);
         }
         {
             // `...`: the members that are not listed are ignored.
             let Point{x, ...} = p;
             test_equal(x, 3);
-            let Point{y = py, ...} = p;
+            let Point{py = y, ...} = p;
             test_equal(py, 4);
-            let Point{x = px, y = py2, ...} = p;
+            let Point{px = x, py2 = y, ...} = p;
             test_equal(px + py2, 7);
             let Point{...} = p;
         }
         {
             // Nested struct and tuple members.
-            let Line{a = Point{x = ax, y = ay}, b = Point{x = bx, ...}} = line;
+            let Line{Point{ax = x, ay = y} = a, Point{bx = x, ...} = b} = line;
             test_equal(ax + ay + bx, 12);
-            let Line{b = Point{y = by, ...}, a = ap} = line;
+            let Line{Point{by = y, ...} = b, ap = a} = line;
             test_equal(by, 6);
             test_equal(ap.y, 4);
 
             let named = Named{name = "n", pos = p, tags = (7, "t")};
-            let Named{name = n, pos = Point{y = ny, ...}, tags = (t, s)} = named;
+            let Named{n = name, Point{ny = y, ...} = pos, (t, s) = tags} = named;
             test_equal(n + s, "nt");
             test_equal(t * ny, 28);
-            let Named{tags = (t2, _), ...} = named;
+            let Named{(t2, _) = tags, ...} = named;
             test_equal(t2, 7);
         }
         {
             // Inside a tuple pattern.
-            let (Point{x = tx, y = ty}, q) = (p, 9);
+            let (Point{tx = x, ty = y}, q) = (p, 9);
             test_equal(tx * ty + q, 21);
-            let (q2, Point{y = ty2, ...}) = (1, p);
+            let (q2, Point{ty2 = y, ...}) = (1, p);
             test_equal(q2 + ty2, 5);
         }
         {
             // The value is evaluated once.
             let log = []mut as vec<int>;
             let mkp = func(v: int) { log->add(v); return Point{x = v, y = v}; };
-            let Point{x = lx, y = ly} = mkp(7);
+            let Point{lx = x, ly = y} = mkp(7);
             test_equal(lx + ly, 14);
             test::expect_vec_eq(log, [7]);
             log->clear();
@@ -106,28 +116,29 @@ namespace test_struct_pattern
         test_equal(v, "s");
 
         {
-            let struct{v = vv, u = uu} = a;
+            let struct{vv = v, uu = u} = a;
             test_equal(uu, 1);
             test_equal(vv, "s");
         }
         {
-            let struct{u = mut uu, ...} = a;
+            let struct{mut uu = u, ...} = a;
             uu += 1;
             test_equal(uu, 2);
+            let struct{_ = v, ...} = a;
             let struct{...} = a;
             let struct{} = struct{};
         }
         {
             // Nested anonymous structs.
             let b = struct{inner = a, k = 2};
-            let struct{inner = struct{u = iu, ...}, k = mut mk} = b;
+            let struct{struct{iu = u, ...} = inner, mut mk = k} = b;
             mk += iu;
             test_equal(mk, 3);
         }
         {
             // An anonymous struct with a single member of a struct type.
             let wrapped = struct{pt = Point{x = 8, y = 9}};
-            let struct{pt = Point{x = wx, ...}} = wrapped;
+            let struct{Point{wx = x, ...} = pt} = wrapped;
             test_equal(wx, 8);
         }
     }
@@ -137,8 +148,8 @@ namespace test_struct_pattern
     {
         let bi = Box:<int>{v = 5};
         let bs = Box:<string>{v = "str"};
-        let Box{v = vi} = bi;
-        let Box{v = vs, ...} = bs;
+        let Box{vi = v} = bi;
+        let Box{vs = v, ...} = bs;
         test_equal(vi + vs->len, 8);
 
         test_equal(unbox(Box:<int>{v = 42}), 42);
@@ -151,12 +162,12 @@ namespace test_struct_pattern
     {
         match (s)
         {
-            dot(Point{x = mut dx, y = dy})?
+            dot(Point{mut dx = x, dy = y})?
             {
                 dx += dy;
                 return F"dot {dx} {dy}";
             }
-            seg(Line{a = Point{x = ax, y = ay}, b = Point{x = bx, ...}})?
+            seg(Line{Point{ax = x, ay = y} = a, Point{bx = x, ...} = b})?
                 return F"seg {ax} {ay} {bx}";
             round(_)?
                 return "round";
@@ -177,7 +188,7 @@ namespace test_struct_pattern
         let mut seen = 0;
         match (Shape::dot(p))
         {
-            dot(Point{x = mut dx, y = _})?
+            dot(Point{mut dx = x, _ = y})?
                 seen = dx;
             _?
                 seen = -1;
@@ -197,7 +208,7 @@ namespace test_struct_pattern
         let mut wsum = 0;
         match (Wrapped::w(struct{u = 1, v = 2}))
         {
-            w(struct{u = wu, v = wv})?
+            w(struct{wu = u, wv = v})?
                 wsum = wu + wv;
         }
         test_equal(wsum, 3);
@@ -207,7 +218,7 @@ namespace test_struct_pattern
     {
         let pts = [Point{x = 1, y = 2}, Point{x = 3, y = 4}, Point{x = 5, y = 6}];
         let mut sum = 0;
-        for (let Point{x = mut px, y = py} : pts)
+        for (let Point{mut px = x, py = y} : pts)
         {
             px += py;
             sum += px;
@@ -215,13 +226,13 @@ namespace test_struct_pattern
         test_equal(sum, 21);
 
         let mut labels = "";
-        for (let struct{k = _, v = v} : [struct{k = 1, v = "a"}, struct{k = 2, v = "b"}])
+        for (let struct{_ = k, v = v} : [struct{k = 1, v = "a"}, struct{k = 2, v = "b"}])
             labels += v;
         test_equal(labels, "ab");
 
         // break and continue out of the body.
         let mut odd_sum = 0;
-        for (let Point{x = ox, y = oy} : pts)
+        for (let Point{ox = x, oy = y} : pts)
         {
             if (oy % 2 == 1)
                 continue;
@@ -233,17 +244,17 @@ namespace test_struct_pattern
     }
 
     /* A parameter destructured by a struct pattern. */
-    func add_point(Point{x = px, y = py}: Point)=> int
+    func add_point(Point{px = x, py = y}: Point)=> int
     {
         return px + py;
     }
 
-    func add_raw(struct{v = av, u = au}: struct{u: int, v: int})=> int
+    func add_raw(struct{av = v, au = u}: struct{u: int, v: int})=> int
     {
         return au + av;
     }
 
-    func first_of(Box{v = Point{x = fx, ...}}: Box<Point>)=> int
+    func first_of(Box{Point{fx = x, ...} = v}: Box<Point>)=> int
     {
         return fx;
     }
@@ -263,19 +274,19 @@ namespace test_struct_pattern
     func test_type_names()
     {
         let q = geo::Pt{a = 1, b = 2};
-        let geo::Pt{a = qa, b = qb} = q;
+        let geo::Pt{qa = a, qb = b} = q;
         test_equal(qa * qb, 2);
 
         using geo;
-        let Pt{b = pb, ...} = q;
+        let Pt{pb = b, ...} = q;
         test_equal(pb, 2);
 
         type St: struct{a: int, b: int, c: int};
         let s = St{a = 1, b = 2, c = 3};
-        let St{c = sc, a = sa, ...} = s;
+        let St{sc = c, sa = a, ...} = s;
         test_equal(sa + sc, 4);
 
-        let PointAlias{x = ax, y = ay, ...} = Point{x = 6, y = 7};
+        let PointAlias{ax = x, ay = y, ...} = Point{x = 6, y = 7};
         test_equal(ax + ay, 13);
 
         let e = Empty{};
@@ -287,11 +298,11 @@ namespace test_struct_pattern
     func test_mut_members()
     {
         let c = Cell{n = mut 10, tag = "t"};
-        let Cell{n = k, tag = t} = c;
+        let Cell{k = n, t = tag} = c;
         test_equal(k, 10);
         test_equal(t, "t");
 
-        let Cell{n = mut mk, ...} = c;
+        let Cell{mut mk = n, ...} = c;
         mk += 1;
         test_equal(mk, 11);
         test_equal(c.n, 10);
@@ -312,33 +323,33 @@ namespace test_struct_pattern
                 {
                     let mut acc = 0;
                     let p = Point{x = 3, y = 4};
-                    let Point{x = mut px, y = py} = p;
+                    let Point{mut px = x, py = y} = p;
                     px += py;
                     acc += px;
                     let line = Line{a = p, b = Point{x = 5, y = 6}};
-                    let Line{a = Point{x = ax, y = ay}, b = Point{x = bx, ...}} = line;
+                    let Line{Point{ax = x, ay = y} = a, Point{bx = x, ...} = b} = line;
                     acc += ax + ay + bx;
                     let c = Cell{n = mut 10, tag = "t"};
-                    let Cell{n = mut k, ...} = c;
+                    let Cell{mut k = n, ...} = c;
                     k += 1;
                     acc += k;
                     for (let q : [Point{x = 1, y = 2}, Point{x = 3, y = 4}])
                     {
-                        let Point{x = mut qx, y = qy} = q;
+                        let Point{mut qx = x, qy = y} = q;
                         qx += qy;
                         acc += qx;
                     }
                     match (Shape::seg(Line{a = p, b = p}))
                     {
-                        dot(Point{x = dx, ...})?
+                        dot(Point{dx = x, ...})?
                             acc += dx;
-                        seg(Line{b = Point{y = by, ...}, ...})?
+                        seg(Line{Point{by = y, ...} = b, ...})?
                             acc += by;
                         none?
                             acc += 1000;
                     }
                     let anon = struct{u = 7, v = 8};
-                    let struct{u, v = mut vv} = anon;
+                    let struct{u, mut vv = v} = anon;
                     vv += u;
                     acc += vv;
                     return acc;
@@ -372,6 +383,12 @@ let E{} = E{};"@);
         good("all_members_and_rest",
             @"type P: struct{x: int, y: int};
 let P{x, y, ...} = P{x = 1, y = 2};"@);
+        good("wildcard_binding",
+            @"type P: struct{x: int, y: int};
+let P{_ = x, yy = y} = P{x = 1, y = 2};"@);
+        good("tuple_pattern_binding",
+            @"type P: struct{x: (int, int), y: int};
+let P{(a, b) = x, c = y} = P{x = (1, 2), y = 3};"@);
 
         bad("not_struct",
             @"type P: struct{x: int, y: int};
@@ -389,22 +406,22 @@ let P{x, z} = p;"@,
         bad("unknown_member_ignored_rest",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
-let P{z = zz, ...} = p;"@,
+let P{zz = z, ...} = p;"@,
             "结构体 `P` 没有成员 `z`");
         bad("placeholder_is_not_a_member",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
-let P{_, y = yy} = p;"@,
+let P{_, yy = y} = p;"@,
             "结构体 `P` 没有成员 `_`");
         bad("missing_members",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
-let P{y = yy} = p;"@,
+let P{yy = y} = p;"@,
             "结构体模式必须列出 `P` 的全部成员, 缺少: x");
         bad("missing_members_in_order",
             @"type P: struct{c: int, a: int, b: int};
 let p = P{c = 3, a = 1, b = 2};
-let P{b = bb} = p;"@,
+let P{bb = b} = p;"@,
             "结构体模式必须列出 `P` 的全部成员, 缺少: c, a");
         bad("missing_members_empty_braces",
             @"type P: struct{x: int, y: int};
@@ -414,7 +431,7 @@ let P{} = p;"@,
         bad("duplicate_member",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
-let P{x = a, x = b} = p;"@,
+let P{a = x, b = x} = p;"@,
             "结构体模式中成员 `x` 重复");
         bad("duplicate_shorthand_member",
             @"type P: struct{x: int, y: int};
@@ -424,61 +441,73 @@ let P{x, x} = p;"@,
         bad("anonymous_for_named_type",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
-let struct{x = sx, y = sy} = p;"@,
+let struct{sx = x, sy = y} = p;"@,
             "匿名结构体模式 `struct{...}` 不能匹配具名结构体类型 `P`");
         bad("named_for_anonymous_type",
             @"type P: struct{x: int};
 let v = struct{x = 1};
-let P{x = px} = v;"@,
+let P{px = x} = v;"@,
             "结构体模式 `P{...}` 与待匹配的类型 `struct{x: int}` 不一致");
         bad("another_named_type",
             @"type A: struct{x: int};
 type B: struct{x: int};
 let a = A{x = 1};
-let B{x = bx} = a;"@,
+let B{bx = x} = a;"@,
             "结构体模式 `B{...}` 与待匹配的类型 `A` 不一致");
         bad("generic_argument_of_value",
             @"type Box<T>: struct{v: T};
 type IntBox: struct{v: int};
 let b = Box:<int>{v = 1};
-let IntBox{v = vb} = b;"@,
+let IntBox{vb = v} = b;"@,
             "结构体模式 `IntBox{...}` 与待匹配的类型");
         bad("unknown_type",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
-let Nope{x = nx} = p;"@,
+let Nope{nx = x} = p;"@,
             "未找到类型 `Nope`");
         bad("not_a_type",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
 let v = 1;
-let v{x = vx} = p;"@,
+let v{vx = x} = p;"@,
             "未找到类型 `v`");
         bad("union_payload_unknown_member",
             @"type P: struct{x: int, y: int};
 union S { dot(P) }
-match (S::dot(P{x = 1, y = 2})) { dot(P{z = zz})?; _?; }"@,
+match (S::dot(P{x = 1, y = 2})) { dot(P{zz = z})?; _?; }"@,
             "结构体 `P` 没有成员 `z`");
         bad("union_payload_missing_members",
             @"type P: struct{x: int, y: int};
 union S { dot(P) }
-match (S::dot(P{x = 1, y = 2})) { dot(P{x = xx})?; _?; }"@,
+match (S::dot(P{x = 1, y = 2})) { dot(P{xx = x})?; _?; }"@,
             "结构体模式必须列出 `P` 的全部成员, 缺少: y");
         bad("parameter_missing_members",
             @"type P: struct{x: int, y: int};
-func f(P{x = xx}: P)=> int { return xx; }
+func f(P{xx = x}: P)=> int { return xx; }
 do f(P{x = 1, y = 2});"@,
             "结构体模式必须列出 `P` 的全部成员, 缺少: y");
         bad("nested_member_not_struct",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
-let P{x = Point{xx}, ...} = p;"@,
+let P{Point{xx} = x, ...} = p;"@,
             "此处期待一个结构体类型，但是提供的是 `int`");
         bad("match_still_union_only",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
 match (p) { _?; }"@,
             "match 语句只支持 union 类型");
+
+        // The left side of `=` is a pattern, the right side a member name.
+        bad("member_is_not_a_value",
+            @"type P: struct{x: int, y: int};
+let p = P{x = 1, y = 2};
+let P{px = 1} = p;"@,
+            "意外的");
+        bad("member_is_an_expression",
+            @"type P: struct{x: int, y: int};
+let p = P{x = 1, y = 2};
+let P{px = p.x} = p;"@,
+            "意外的");
         bad("rest_needs_comma",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
@@ -487,7 +516,7 @@ let P{x ...} = p;"@,
         bad("rest_is_last",
             @"type P: struct{x: int, y: int};
 let p = P{x = 1, y = 2};
-let P{..., y = yy} = p;"@,
+let P{..., yy = y} = p;"@,
             "意外的");
         bad("no_mutable_shorthand",
             @"type P: struct{x: int, y: int};
@@ -507,14 +536,10 @@ let P{mut x} = p;"@,
             "test_sp_cross/use.wo",
             @"import test_sp_cross::holder;
 let h = sp_holder::make();
-let sp_holder::Holder{open = o, hidden = hd} = h;
+let sp_holder::Holder{o = open, hd = hidden} = h;
 do o + hd;"@,
             "结构体字段 `hidden` 只能在");
     }
-
-    /* Destructured in the global scope: the bindings are globals. */
-    let g_point = Point{x = 20, y = 22};
-    let Point{x = g_x, y = g_y, ...} = g_point;
 
     func main()
     {
