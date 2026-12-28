@@ -684,6 +684,10 @@ namespace wo
                 for (auto* field : static_cast<const AstPatternTuple*>(this)->m_fields)
                     field->_check_if_template_exist_in(template_params, out_contain_flags);
                 return;
+            case AST_PATTERN_STRUCT:
+                for (auto* field : static_cast<const AstPatternStruct*>(this)->m_fields)
+                    field->m_pattern->_check_if_template_exist_in(template_params, out_contain_flags);
+                return;
             case AST_PATTERN_UNION:  // Only used in match
             {
                 auto* union_pattern = static_cast<const AstPatternUnion*>(this);
@@ -1510,6 +1514,51 @@ namespace wo
                 : new AstPatternTuple(m_fields)
                 ;
             AstPatternBase::make_dup(new_instance, out_continues);
+            for (auto& field : new_instance->m_fields)
+                out_continues.push_back(AstBase::make_holder(&field));
+            return new_instance;
+        }
+
+        ////////////////////////////////////////////////////////
+
+        AstStructPatternField::AstStructPatternField(wo_pstring_t name, AstPatternBase* pattern)
+            : AstBase(AST_STRUCT_PATTERN_FIELD)
+            , m_name(name)
+            , m_pattern(pattern)
+            , m_LANG_offset(nullopt)
+        {
+        }
+        AstBase* AstStructPatternField::make_dup(optional<AstBase*> exist_instance, ContinuesList& out_continues) const
+        {
+            AstStructPatternField* new_instance = exist_instance
+                ? static_cast<AstStructPatternField*>(exist_instance.value())
+                : new AstStructPatternField(m_name, m_pattern)
+                ;
+            out_continues.push_back(AstBase::make_holder(&new_instance->m_pattern));
+            return new_instance;
+        }
+
+        ////////////////////////////////////////////////////////
+
+        AstPatternStruct::AstPatternStruct(
+            const optional<AstIdentifier*>& type_name,
+            bool has_rest,
+            const vector<AstStructPatternField*>& fields)
+            : AstPatternBase(AST_PATTERN_STRUCT)
+            , m_type_name(type_name)
+            , m_has_rest(has_rest)
+            , m_fields(fields)
+        {
+        }
+        AstBase* AstPatternStruct::make_dup(optional<AstBase*> exist_instance, ContinuesList& out_continues) const
+        {
+            AstPatternStruct* new_instance = exist_instance
+                ? static_cast<AstPatternStruct*>(exist_instance.value())
+                : new AstPatternStruct(m_type_name, m_has_rest, m_fields)
+                ;
+            AstPatternBase::make_dup(new_instance, out_continues);
+            if (new_instance->m_type_name)
+                out_continues.push_back(AstBase::make_holder(&new_instance->m_type_name.value()));
             for (auto& field : new_instance->m_fields)
                 out_continues.push_back(AstBase::make_holder(&field));
             return new_instance;

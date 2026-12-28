@@ -265,6 +265,195 @@ namespace wo
             }
             return false;
         }
+        case AstBase::AST_PATTERN_STRUCT:
+        {
+            AstPatternStruct* struct_pattern = static_cast<AstPatternStruct*>(pattern);
+
+            auto determined_type_may_nullopt = init_value_type.value()->get_determined_type();
+            if (!determined_type_may_nullopt.has_value())
+            {
+                lex.record_lang_error(lexer::msglevel_t::error, pattern,
+                    diagnose::lang1::err_type_determined_failed{});
+
+                return false;
+            }
+
+            auto* determined_type = determined_type_may_nullopt.value();
+
+            if (determined_type->m_base_type != lang_TypeInstance::DeterminedType::STRUCT)
+            {
+                lex.record_lang_error(lexer::msglevel_t::error, pattern,
+                    diagnose::lang2::err_unexpected_match_type_for_struct{init_value_type.value()});
+
+                return false;
+            }
+
+            lang_TypeInstance* const actual_type = immutable_type(init_value_type.value());
+
+            // The type the pattern names has to be the type of the value. The
+            // anonymous form only matches an anonymous struct type.
+            if (struct_pattern->m_type_name.has_value())
+            {
+                AstIdentifier* const type_name = struct_pattern->m_type_name.value();
+
+                bool ambiguous = false;
+                auto type_symbol_may_null = find_symbol_in_current_scope(lex, type_name, &ambiguous);
+                if (!type_symbol_may_null.has_value())
+                {
+                    lex.record_lang_error(lexer::msglevel_t::error, type_name,
+                        diagnose::lang1::err_unfound_type_named{type_name->m_name->c_str()});
+
+                    return false;
+                }
+
+                if (ambiguous)
+                    return false;
+
+                lang_Symbol* const type_symbol = type_symbol_may_null.value();
+
+                if (!check_symbol_is_reachable_in_current_scope(
+                    lex,
+                    type_name,
+                    type_symbol,
+                    type_name->source_location.source_group,
+                    !type_name->duplicated_node /* TMP: Skip import check in template function. */))
+                    return false;
+
+                lang_TypeInstance* pattern_type = nullptr;
+                if (type_symbol->m_symbol_kind == lang_Symbol::kind::TYPE_ALIAS)
+                {
+                    if (type_symbol->m_is_template)
+                    {
+                        lex.record_lang_error(lexer::msglevel_t::error, type_name,
+                            diagnose::lang2::err_expected_template_argument{type_symbol});
+
+                        return false;
+                    }
+
+                    pattern_type = type_symbol->m_type_alias_instance->m_determined_type.value_or(nullptr);
+                    if (pattern_type == nullptr)
+                    {
+                        lex.record_lang_error(lexer::msglevel_t::error, type_name,
+                            diagnose::lang1::err_type_determined_failed{});
+
+                        return false;
+                    }
+                }
+                else
+                {
+                    wo_assert(type_symbol->m_symbol_kind == lang_Symbol::kind::TYPE);
+                    pattern_type = type_symbol->m_type_instance;
+                }
+
+                bool is_same_type;
+                if (type_symbol->m_is_template)
+                    // A generic type keeps the arguments of the value.
+                    is_same_type = pattern_type->m_symbol == actual_type->m_symbol;
+                else
+                    is_same_type = lang_TypeInstance::TypeCheckResult::ACCEPT
+                        == is_type_accepted(lex, pattern, pattern_type, actual_type);
+
+                if (!is_same_type)
+                {
+                    lex.record_lang_error(lexer::msglevel_t::error, type_name,
+                        diagnose::lang2::err_struct_pattern_type_mismatch{
+                            type_name->m_name->c_str(), actual_type});
+
+                    return false;
+                }
+            }
+            else if (actual_type->m_symbol != m_origin_types.m_struct)
+            {
+                lex.record_lang_error(lexer::msglevel_t::error, pattern,
+                    diagnose::lang2::err_anonymous_struct_pattern_for_named_type{actual_type});
+
+                return false;
+            }
+
+            auto* struct_type = determined_type->m_external_type_description.m_struct;
+
+            unordered_set<wo_pstring_t> written_members;
+            bool success = true;
+
+            for (auto* field : struct_pattern->m_fields)
+            {
+                if (!written_members.insert(field->m_name).second)
+                {
+                    lex.record_lang_error(lexer::msglevel_t::error, field,
+                        diagnose::lang2::err_struct_pattern_duplicate_member{field->m_name->c_str()});
+
+                    success = false;
+                    continue;
+                }
+
+                auto fnd = struct_type->m_member_types.find(field->m_name);
+                if (fnd == struct_type->m_member_types.end())
+                {
+                    lex.record_lang_error(lexer::msglevel_t::error, field,
+                        diagnose::lang2::err_struct_do_not_have_member_named{actual_type, field->m_name->c_str()});
+
+                    success = false;
+                    continue;
+                }
+
+                if (!check_struct_field_is_reachable_in_current_scope(
+                    lex,
+                    field,
+                    actual_type->m_symbol,
+                    fnd->second.m_attrib,
+                    fnd->first,
+                    field->source_location.source_group))
+                {
+                    success = false;
+                    continue;
+                }
+
+                field->m_LANG_offset = fnd->second.m_offset;
+
+                // As with reading the member, the bound value has the member's
+                // immutable type: a `mut int` member binds an `int`. A struct
+                // value is never a compile-time constant, so no constant is
+                // handed down.
+                if (!update_pattern_symbol_variable_type_pass1(
+                    lex,
+                    field->m_pattern,
+                    nullopt,
+                    immutable_type(fnd->second.m_member_type)))
+                    success = false;
+            }
+
+            if (!struct_pattern->m_has_rest)
+            {
+                // Every member has to be written; list the missing ones in
+                // declaration order.
+                vector<pair<int64_t, wo_pstring_t>> missing_members;
+                for (const auto& member_entry : struct_type->m_member_types)
+                {
+                    if (written_members.find(member_entry.first) == written_members.end())
+                        missing_members.emplace_back(member_entry.second.m_offset, member_entry.first);
+                }
+
+                if (!missing_members.empty())
+                {
+                    sort(missing_members.begin(), missing_members.end());
+
+                    string missing_names;
+                    for (const auto& missing_member : missing_members)
+                    {
+                        if (!missing_names.empty())
+                            missing_names += ", ";
+                        missing_names += missing_member.second->c_str();
+                    }
+
+                    lex.record_lang_error(lexer::msglevel_t::error, pattern,
+                        diagnose::lang2::err_struct_pattern_missing_members{actual_type, missing_names});
+
+                    success = false;
+                }
+            }
+
+            return success;
+        }
         case AstBase::AST_PATTERN_UNION:
         {
             wo_error("TODO");

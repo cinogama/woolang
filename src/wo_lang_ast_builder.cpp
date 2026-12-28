@@ -640,6 +640,29 @@ namespace wo
             return new AstPatternTuple(fields);
         }
 
+        AstStructPatternField* build_struct_pattern_field(wo_pstring_t name, AstPatternBase* pattern)
+        {
+            return new AstStructPatternField(name, pattern);
+        }
+
+        AstStructPatternField* build_struct_pattern_shorthand_field(AstPatternBase* binding)
+        {
+            // `_` binds nothing, and names no member either.
+            if (binding->node_type == AstBase::AST_PATTERN_TAKEPLACE)
+                return new AstStructPatternField(WO_PSTR(_), binding);
+
+            wo_assert(binding->node_type == AstBase::AST_PATTERN_SINGLE);
+            return new AstStructPatternField(
+                static_cast<AstPatternSingle*>(binding)->m_name, binding);
+        }
+
+        AstPatternStruct* build_struct_pattern(
+            optional<AstIdentifier*> type_name,
+            vector<AstStructPatternField*> fields, bool has_rest)
+        {
+            return new AstPatternStruct(type_name, has_rest, fields);
+        }
+
         AstPatternBase* build_union_pattern(wo_pstring_t tag, optional<AstPatternBase*> field)
         {
             if (tag == WO_PSTR(_) && !field)

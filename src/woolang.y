@@ -2127,6 +2127,101 @@ DEFINE_PATTERN
         {
             $$ = REDUCE(ast::build_tuple_pattern({}));
         }
+    | STRUCT_PATTERN
+        {
+            $$ = PASS($1);
+        }
+    ;
+
+/* `Point{x, y = mut v, ...}` destructures a value of the named type,
+   `struct{x, y}` one of an anonymous struct type. `x` is `x = x`. Without
+   `...` every member has to be written. */
+STRUCT_PATTERN
+    : STRUCT_PATTERN_HEAD T_l_left_curly_braces STRUCT_PATTERN_FIELDS T_l_right_curly_braces
+        {
+            $$ = REDUCE(ast::build_struct_pattern(
+                $1.maybe<ast::AstIdentifier>(),
+                items<ast::AstStructPatternField>($3),
+                false));
+        }
+    | STRUCT_PATTERN_HEAD T_l_left_curly_braces STRUCT_PATTERN_FIELD_LIST T_l_comma T_l_variadic_sign T_l_right_curly_braces
+        {
+            $$ = REDUCE(ast::build_struct_pattern(
+                $1.maybe<ast::AstIdentifier>(),
+                items<ast::AstStructPatternField>($3),
+                true));
+        }
+    | STRUCT_PATTERN_HEAD T_l_left_curly_braces T_l_variadic_sign T_l_right_curly_braces
+        {
+            $$ = REDUCE(ast::build_struct_pattern(
+                $1.maybe<ast::AstIdentifier>(), {}, true));
+        }
+    ;
+
+STRUCT_PATTERN_HEAD
+    : T_l_struct
+        {
+            $$ = ABSENT;
+        }
+    | STRUCT_PATTERN_NAME
+        {
+            $$ = PASS($1);
+        }
+    ;
+
+STRUCT_PATTERN_NAME
+    : SCOPED_LIST_NORMAL
+        {
+            $$ = REDUCE(ast::build_scoped_identifier(ast::names($1), false, std::nullopt));
+        }
+    | SCOPED_LIST_GLOBAL
+        {
+            $$ = REDUCE(ast::build_scoped_identifier(ast::names($1), true, std::nullopt));
+        }
+    ;
+
+STRUCT_PATTERN_FIELDS
+    : /* empty */
+        {
+            $$ = REDUCE(empty_list());
+        }
+    | STRUCT_PATTERN_FIELD_LIST COMMA_MAY_EMPTY
+        {
+            $$ = PASS($1);
+        }
+    ;
+
+STRUCT_PATTERN_FIELD_LIST
+    : STRUCT_PATTERN_FIELD
+        {
+            $$ = REDUCE(list_of<ast::AstStructPatternField>($1));
+        }
+    | STRUCT_PATTERN_FIELD_LIST T_l_comma STRUCT_PATTERN_FIELD
+        {
+            $$ = REDUCE(appended<ast::AstStructPatternField>($1, $3));
+        }
+    ;
+
+/* `x`, which is `x = x`, or `x = pattern`. */
+STRUCT_PATTERN_FIELD
+    : STRUCT_PATTERN_SHORTHAND
+        {
+            $$ = REDUCE(ast::build_struct_pattern_shorthand_field(
+                $1.as<ast::AstPatternBase>()));
+        }
+    | IDENTIFIER T_l_assign DEFINE_PATTERN
+        {
+            $$ = REDUCE(ast::build_struct_pattern_field(
+                $1.identifier(), $3.as<ast::AstPatternBase>()));
+        }
+    ;
+
+/* The pattern of the shorthand `x`: a binding named after the member. */
+STRUCT_PATTERN_SHORTHAND
+    : IDENTIFIER
+        {
+            $$ = REDUCE(ast::build_single_pattern(false, $1.identifier(), std::nullopt));
+        }
     ;
 
 DEFINE_PATTERN_WITH_TEMPLATE

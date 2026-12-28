@@ -104,6 +104,21 @@ namespace wo
 
             return success;
         }
+        case AstBase::AST_PATTERN_STRUCT:
+        {
+            AstPatternStruct* struct_pattern = static_cast<AstPatternStruct*>(pattern);
+            bool success = true;
+            for (auto* field : struct_pattern->m_fields)
+                success = success && declare_pattern_symbol_pass0_1(
+                    lex,
+                    is_pass0,
+                    attribute,
+                    var_defines,
+                    field->m_pattern,
+                    nullopt);
+
+            return success;
+        }
         case AstBase::AST_PATTERN_UNION:
         {
             AstPatternUnion* union_pattern = static_cast<AstPatternUnion*>(pattern);

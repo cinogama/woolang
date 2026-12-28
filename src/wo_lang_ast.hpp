@@ -708,6 +708,31 @@ namespace wo
             AstPatternTuple(const std::vector<AstPatternBase*>& fields);
             virtual AstBase* make_dup(std::optional<AstBase*> exist_instance, ContinuesList& out_continues) const override;
         };
+        struct AstStructPatternField : public AstBase
+        {
+            wo_pstring_t m_name;
+            AstPatternBase* m_pattern;
+
+            // The member's offset in the struct type, set in pass1.
+            std::optional<int64_t> m_LANG_offset;
+
+            AstStructPatternField(wo_pstring_t name, AstPatternBase* pattern);
+            virtual AstBase* make_dup(std::optional<AstBase*> exist_instance, ContinuesList& out_continues) const override;
+        };
+        struct AstPatternStruct : public AstPatternBase
+        {
+            // Absent for the anonymous form `struct{...}`.
+            std::optional<AstIdentifier*> m_type_name;
+            // `...` was written: the members that are not listed are ignored.
+            bool m_has_rest;
+            std::vector<AstStructPatternField*> m_fields;
+
+            AstPatternStruct(
+                const std::optional<AstIdentifier*>& type_name,
+                bool has_rest,
+                const std::vector<AstStructPatternField*>& fields);
+            virtual AstBase* make_dup(std::optional<AstBase*> exist_instance, ContinuesList& out_continues) const override;
+        };
         struct AstPatternUnion : public AstPatternBase
         {
             wo_pstring_t m_tag;

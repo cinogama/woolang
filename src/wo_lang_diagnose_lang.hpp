@@ -128,6 +128,78 @@ namespace wo
             }
         };
 
+        struct err_unexpected_match_type_for_struct final
+        {
+            lang_TypeInstance* m_type;
+            std::string render(LangContext* lang) const
+            {
+                return format(u8"此处期待一个结构体类型，但是提供的是 `%s`",
+                    lang->get_type_name(m_type));
+            }
+            bool operator==(const err_unexpected_match_type_for_struct& a) const
+            {
+                return m_type == a.m_type;
+            }
+        };
+
+        struct err_struct_pattern_type_mismatch final
+        {
+            std::string m_pattern_type;
+            lang_TypeInstance* m_actual;
+            std::string render(LangContext* lang) const
+            {
+                return format(u8"结构体模式 `%s{...}` 与待匹配的类型 `%s` 不一致",
+                    m_pattern_type.c_str(), lang->get_type_name(m_actual));
+            }
+            bool operator==(const err_struct_pattern_type_mismatch& a) const
+            {
+                return m_pattern_type == a.m_pattern_type && m_actual == a.m_actual;
+            }
+        };
+
+        struct err_anonymous_struct_pattern_for_named_type final
+        {
+            lang_TypeInstance* m_type;
+            std::string render(LangContext* lang) const
+            {
+                return format(u8"匿名结构体模式 `struct{...}` 不能匹配具名结构体类型 `%s`",
+                    lang->get_type_name(m_type));
+            }
+            bool operator==(const err_anonymous_struct_pattern_for_named_type& a) const
+            {
+                return m_type == a.m_type;
+            }
+        };
+
+        struct err_struct_pattern_missing_members final
+        {
+            lang_TypeInstance* m_struct;
+            std::string m_missing;
+            std::string render(LangContext* lang) const
+            {
+                return format(u8"结构体模式必须列出 `%s` 的全部成员, 缺少: %s (或使用 `...` 忽略其余成员)",
+                    lang->get_type_name(m_struct), m_missing.c_str());
+            }
+            bool operator==(const err_struct_pattern_missing_members& a) const
+            {
+                return m_struct == a.m_struct && m_missing == a.m_missing;
+            }
+        };
+
+        struct err_struct_pattern_duplicate_member final
+        {
+            std::string m_member;
+            std::string render(LangContext* lang) const
+            {
+                return format(u8"结构体模式中成员 `%s` 重复",
+                    m_member.c_str());
+            }
+            bool operator==(const err_struct_pattern_duplicate_member& a) const
+            {
+                return m_member == a.m_member;
+            }
+        };
+
         struct err_type_named_determined_failed final
         {
             lang_TypeInstance* m_type;

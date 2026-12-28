@@ -149,17 +149,17 @@ namespace wo
     bool LangContext::update_instance_storage_and_code_gen_passir(
         lang_ValueInstance* instance,
         const woort_IRv2Value* to_store,
-        const optional<uint16_t>& tuple_member_offset)
+        const optional<uint32_t>& member_offset)
     {
         IRCompiler& c = m_ircontext.c();
         lang_TypeInstance* const type = instance->m_determined_type.value();
         const woort_IRv2Type ir_type = convert_lang_type_to_irv2_slot(type);
 
         const woort_IRv2Value* value = to_store;
-        if (tuple_member_offset.has_value())
+        if (member_offset.has_value())
         {
-            // The variable is one field of the tuple.
-            value = c.index_struct(to_store, (uint32_t)tuple_member_offset.value(), ir_type);
+            // The variable is one field of the struct.
+            value = c.index_struct(to_store, member_offset.value(), ir_type);
         }
 
         if (instance->m_symbol->m_is_global
@@ -200,7 +200,7 @@ namespace wo
         lexer& lex,
         AstPatternBase* pattern,
         const woort_IRv2Value* to_store,
-        const optional<uint16_t>& tuple_member_offset)
+        const optional<uint32_t>& member_offset)
     {
         switch (pattern->node_type)
         {
@@ -218,26 +218,26 @@ namespace wo
                 return true;
 
             return update_instance_storage_and_code_gen_passir(
-                pattern_value_instance, to_store, tuple_member_offset);
+                pattern_value_instance, to_store, member_offset);
         }
         case AstBase::AST_PATTERN_TUPLE:
         {
             AstPatternTuple* pattern_tuple = static_cast<AstPatternTuple*>(pattern);
 
             const woort_IRv2Value* tuple_source;
-            if (tuple_member_offset.has_value())
+            if (member_offset.has_value())
             {
                 // The nested tuple is one field of the outer one.
                 tuple_source = m_ircontext.c().index_struct(
                     to_store,
-                    (uint32_t)tuple_member_offset.value(),
+                    member_offset.value(),
                     WOORT_IRv2_TYPE_STRUCT);
             }
             else
                 tuple_source = to_store;
 
             bool match_pattern_result = true;
-            uint16_t struct_offset = 0;
+            uint32_t struct_offset = 0;
             for (auto* sub_pattern : pattern_tuple->m_fields)
             {
                 if (!update_pattern_storage_and_code_gen_passir(
@@ -248,6 +248,38 @@ namespace wo
                 }
 
                 struct_offset++;
+            }
+            return match_pattern_result;
+        }
+        case AstBase::AST_PATTERN_STRUCT:
+        {
+            AstPatternStruct* pattern_struct = static_cast<AstPatternStruct*>(pattern);
+
+            const woort_IRv2Value* struct_source;
+            if (member_offset.has_value())
+            {
+                // The nested struct is one field of the outer one.
+                struct_source = m_ircontext.c().index_struct(
+                    to_store,
+                    member_offset.value(),
+                    WOORT_IRv2_TYPE_STRUCT);
+            }
+            else
+                struct_source = to_store;
+
+            // A member's place is its offset, set in pass1. One that binds
+            // nothing is not even read.
+            bool match_pattern_result = true;
+            for (auto* field : pattern_struct->m_fields)
+            {
+                wo_assert(field->m_LANG_offset.has_value());
+
+                if (!update_pattern_storage_and_code_gen_passir(
+                    lex, field->m_pattern, struct_source, (uint32_t)field->m_LANG_offset.value()))
+                {
+                    match_pattern_result = false;
+                    break;
+                }
             }
             return match_pattern_result;
         }
@@ -807,7 +839,7 @@ namespace wo
                         lex,
                         pattern_base,
                         node->m_IR_matching_struct_opnum_MUST_BE_CLEAR_FOR_REPL.value(),
-                        (uint16_t)1);
+                        (uint32_t)1);
                 }
             }
             else
@@ -884,41 +916,42 @@ namespace wo
 
     namespace
     {
-        bool _check_pattern_all_no_need_storage(AstPatternTuple* ptuple)
+        // Whether a destructuring pattern binds no variable that needs storage.
+        bool _check_pattern_all_no_need_storage(AstPatternBase* pattern)
         {
-            for (auto* subtuple : ptuple->m_fields)
+            switch (pattern->node_type)
             {
-                switch (subtuple->node_type)
-                {
-                case AstBase::AST_PATTERN_TAKEPLACE:
-                    break;
-                case AstBase::AST_PATTERN_SINGLE:
-                {
-                    AstPatternSingle* pattern_single =
-                        static_cast<AstPatternSingle*>(subtuple);
-                    lang_Symbol* pattern_symbol = pattern_single->m_LANG_declared_symbol.value();
+            case AstBase::AST_PATTERN_TAKEPLACE:
+                return true; // No need storage.
+            case AstBase::AST_PATTERN_SINGLE:
+            {
+                AstPatternSingle* pattern_single =
+                    static_cast<AstPatternSingle*>(pattern);
+                lang_Symbol* pattern_symbol = pattern_single->m_LANG_declared_symbol.value();
 
-                    wo_assert(pattern_symbol->m_symbol_kind == lang_Symbol::kind::VARIABLE
-                        && !pattern_symbol->m_is_template);
+                wo_assert(pattern_symbol->m_symbol_kind == lang_Symbol::kind::VARIABLE
+                    && !pattern_symbol->m_is_template);
 
-                    if (pattern_symbol->m_value_instance->IR_need_storage())
-                        return false; // Need storage.
-                    break;
-                }
-                case AstBase::AST_PATTERN_TUPLE:
-                {
-                    AstPatternTuple* subtuple_pattern =
-                        static_cast<AstPatternTuple*>(subtuple);
-                    if (!_check_pattern_all_no_need_storage(subtuple_pattern))
-                        return false; // Need storage.
-                    break;
-                }
-                default:
-                    wo_error("Unknown pattern type.");
-                    return false; // Unknown pattern type.
-                }
+                return !pattern_symbol->m_value_instance->IR_need_storage();
             }
-            return true; // No need storage.
+            case AstBase::AST_PATTERN_TUPLE:
+            {
+                for (auto* sub_pattern : static_cast<AstPatternTuple*>(pattern)->m_fields)
+                    if (!_check_pattern_all_no_need_storage(sub_pattern))
+                        return false; // Need storage.
+                return true; // No need storage.
+            }
+            case AstBase::AST_PATTERN_STRUCT:
+            {
+                for (auto* field : static_cast<AstPatternStruct*>(pattern)->m_fields)
+                    if (!_check_pattern_all_no_need_storage(field->m_pattern))
+                        return false; // Need storage.
+                return true; // No need storage.
+            }
+            default:
+                wo_error("Unknown pattern type.");
+                return false; // Unknown pattern type.
+            }
         }
     }
 
@@ -1059,9 +1092,9 @@ namespace wo
             return OKAY;
         }
         case AstBase::AST_PATTERN_TUPLE:
+        case AstBase::AST_PATTERN_STRUCT:
         {
-            AstPatternTuple* pattern_tuple = static_cast<AstPatternTuple*>(node->m_pattern);
-            if (_check_pattern_all_no_need_storage(pattern_tuple))
+            if (_check_pattern_all_no_need_storage(node->m_pattern))
             {
                 m_ircontext.eval_and_ignore();
                 if (!pass_final_value(lex, node->m_init_value))

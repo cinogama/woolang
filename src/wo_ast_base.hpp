@@ -91,6 +91,7 @@ namespace wo
                 AST_PATTERN_TAKEPLACE = AST_PATTERN_begin,
                 AST_PATTERN_SINGLE,
                 AST_PATTERN_TUPLE,
+                AST_PATTERN_STRUCT,
                 AST_PATTERN_UNION,  // Only used in match
                 AST_PATTERN_VARIABLE, // Only used in assign
                 AST_PATTERN_INDEX,  // Only used in assign
@@ -100,6 +101,7 @@ namespace wo
                 AST_VARIABLE_DEFINES,
                 AST_KEY_VALUE_PAIR,
                 AST_STRUCT_FIELD_VALUE_PAIR,
+                AST_STRUCT_PATTERN_FIELD,
                 AST_FUNCTION_PARAMETER_DECLARE,
 
                 AST_VALUE_begin,

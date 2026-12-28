@@ -1154,6 +1154,7 @@ namespace wo
     WO_AST_MACRO(AstPatternTakeplace);\
     WO_AST_MACRO(AstPatternSingle);\
     WO_AST_MACRO(AstPatternTuple);\
+    WO_AST_MACRO(AstPatternStruct);\
     WO_AST_MACRO(AstPatternUnion);\
     WO_AST_MACRO(AstPatternVariable);\
     WO_AST_MACRO(AstPatternIndex);\
@@ -1162,6 +1163,7 @@ namespace wo
     WO_AST_MACRO(AstFunctionParameterDeclare);\
     WO_AST_MACRO(AstKeyValuePair);\
     WO_AST_MACRO(AstStructFieldValuePair);\
+    WO_AST_MACRO(AstStructPatternField);\
     WO_AST_MACRO(AstNamespace);\
     WO_AST_MACRO(AstScope);\
     WO_AST_MACRO(AstMatchCase);\
@@ -1407,12 +1409,12 @@ namespace wo
         bool update_instance_storage_and_code_gen_passir(
             lang_ValueInstance* instance,
             const woort_IRv2Value* to_store,
-            const std::optional<uint16_t>& tuple_member_offset);
+            const std::optional<uint32_t>& member_offset);
         bool update_pattern_storage_and_code_gen_passir(
             lexer& lex,
             ast::AstPatternBase* pattern,
             const woort_IRv2Value* to_store,
-            const std::optional<uint16_t>& tuple_member_offset);
+            const std::optional<uint32_t>& member_offset);
 
         // The IRv2 function of a script function, created with its signature on
         // first use so that calls and closures can refer to it before its body is
